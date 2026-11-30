@@ -1,5 +1,5 @@
-/// Lightweight, zero-dependency sensitive content heuristics for clipboard privacy.
-/// Prevents common secrets, private keys, and password-manager payloads from being stored.
+//! Lightweight, zero-dependency sensitive content heuristics for clipboard privacy.
+//! Prevents common secrets, private keys, and password-manager payloads from being stored.
 
 const PASSWORD_MANAGER_MIMES: &[&str] = &[
     "x-kde-passwordmanagerhint",
