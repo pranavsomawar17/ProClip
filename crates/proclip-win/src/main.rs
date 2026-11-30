@@ -6,8 +6,19 @@ mod win32;
 mod app;
 
 #[cfg(windows)]
-fn main() -> anyhow::Result<()> {
-    app::run()
+fn main() {
+    if let Err(err) = app::run() {
+        let msg = win32::to_wide(&format!("ProClip failed to start:\n{err}"));
+        let title = win32::to_wide("ProClip Error");
+        unsafe {
+            win32::MessageBoxW(
+                std::ptr::null_mut(),
+                msg.as_ptr(),
+                title.as_ptr(),
+                win32::MB_OK | win32::MB_ICONERROR,
+            );
+        }
+    }
 }
 
 #[cfg(not(windows))]

@@ -61,6 +61,7 @@ pub const WM_RBUTTONUP: UINT = 0x0205;
 pub const WM_HOTKEY: UINT = 0x0312;
 pub const WM_CLIPBOARDUPDATE: UINT = 0x031D;
 pub const WM_USER: UINT = 0x0400;
+pub const WM_APP_SHOW: UINT = WM_USER + 1;
 
 pub const EN_CHANGE: WORD = 0x0300;
 pub const LBN_SELCHANGE: WORD = 1;
@@ -89,6 +90,11 @@ pub const VK_DOWN: i32 = 0x28;
 pub const VK_DELETE: i32 = 0x2E;
 pub const VK_P: i32 = 0x50;
 pub const VK_V: i32 = 0x56;
+pub const VK_OEM_3: i32 = 0xC0; // ` / ~ key (US layout)
+
+pub const MB_OK: UINT = 0x0000_0000;
+pub const MB_ICONERROR: UINT = 0x0000_0010;
+pub const MB_ICONWARNING: UINT = 0x0000_0030;
 
 pub const CF_UNICODETEXT: UINT = 13;
 pub const GMEM_MOVEABLE: UINT = 0x0002;
@@ -210,6 +216,9 @@ extern "system" {
     pub fn SendInput(cInputs: UINT, pInputs: *const INPUT, cbSize: i32) -> UINT;
     pub fn GetCursorPos(lpPoint: *mut POINT) -> BOOL;
     pub fn ScreenToClient(hWnd: HWND, lpPoint: *mut POINT) -> BOOL;
+    pub fn FindWindowW(lpClassName: *const u16, lpWindowName: *const u16) -> HWND;
+    pub fn PostMessageW(hWnd: HWND, Msg: UINT, wParam: WPARAM, lParam: LPARAM) -> BOOL;
+    pub fn MessageBoxW(hWnd: HWND, lpText: *const u16, lpCaption: *const u16, uType: UINT) -> i32;
 }
 
 #[link(name = "kernel32")]

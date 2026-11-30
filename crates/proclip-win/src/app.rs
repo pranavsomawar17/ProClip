@@ -45,6 +45,14 @@ pub fn run() -> anyhow::Result<()> {
     unsafe {
         let instance = GetModuleHandleW(null_ptr());
         let class_name = to_wide("ProClipWinClass");
+
+        // Single-instance check: if already running, tell it to show the GUI and exit.
+        let existing = FindWindowW(class_name.as_ptr(), null_ptr());
+        if !existing.is_null() {
+            PostMessageW(existing, WM_APP_SHOW, 0, 0);
+            return Ok(());
+        }
+
         let bg_brush = CreateSolidBrush(rgb(31, 31, 40));
         let panel_brush = CreateSolidBrush(rgb(42, 42, 55));
 
@@ -186,13 +194,21 @@ pub fn run() -> anyhow::Result<()> {
         });
 
         AddClipboardFormatListener(hwnd);
-        RegisterHotKey(hwnd, HOTKEY_HISTORY, MOD_WIN | MOD_NOREPEAT, VK_V as UINT);
-        RegisterHotKey(
+        let hk1 = RegisterHotKey(hwnd, HOTKEY_HISTORY, MOD_WIN | MOD_NOREPEAT, VK_OEM_3 as UINT);
+        let hk2 = RegisterHotKey(
             hwnd,
             HOTKEY_PINNED,
             MOD_WIN | MOD_SHIFT | MOD_NOREPEAT,
-            VK_V as UINT,
+            VK_OEM_3 as UINT,
         );
+        if hk1 == 0 || hk2 == 0 {
+            let msg = to_wide("Could not register Win + ` or Win + Shift + ` hotkey (another app may be using it).");
+            let title = to_wide("ProClip Hotkey Warning");
+            MessageBoxW(hwnd, msg.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING);
+        }
+
+        // Show the GUI immediately on startup so the user sees it is active.
+        toggle_popup(false);
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -241,6 +257,10 @@ unsafe extern "system" fn wnd_proc(
         WM_HOTKEY => {
             let want_pinned = wparam as i32 == HOTKEY_PINNED;
             toggle_popup(want_pinned);
+            0
+        }
+        WM_APP_SHOW => {
+            toggle_popup(false);
             0
         }
         WM_COMMAND => {
@@ -379,9 +399,9 @@ unsafe fn toggle_popup(want_pinned: bool) {
         let same = st.permanent_only == want_pinned;
         st.permanent_only = want_pinned;
         let lbl = to_wide(if want_pinned {
-            "Pinned Snippets (Win+Shift+V)"
+            "Pinned Snippets (Win+Shift+`)"
         } else {
-            "Clipboard History (Win+V)"
+            "Clipboard History (Win+`)"
         });
         SetWindowTextW(st.hwnd_mode, lbl.as_ptr());
         let empty = to_wide("");

@@ -105,21 +105,10 @@ systemctl --user enable --now proclipd.service
 
 ### 🪟 Windows Installation (`proclip-win.exe`)
 
-ProClip includes a minimal, zero-dependency native Windows executable (`proclip-win.exe`) that runs silently in the background and binds **`Win + V`** (Clipboard History) and **`Win + Shift + V`** (Pinned Snippets).
+ProClip includes a minimal, zero-dependency native Windows executable (`proclip-win.exe`) that runs in the background and binds **`Win + ` `** (Clipboard History) and **`Win + Shift + ` `** (Pinned Snippets) — avoiding conflicts with Windows' built-in `Win + V`.
 
-#### 1. Disable the Built-In Windows Clipboard Manager (Required for `Win + V`)
-Windows 10/11 reserves `Win + V` for its built-in clipboard history. To let ProClip use `Win + V`:
-1. Open **Windows Settings** (`Win + I`).
-2. Go to **System → Clipboard**.
-3. Turn **Clipboard history** **Off**.
-
-*(Optional — if Windows still intercepts `Win + V` after turning off Clipboard history, you can disable the Windows `Win+V` hotkey via PowerShell and sign out/in:)*
-```powershell
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v DisabledHotkeys /t REG_SZ /d "V" /f
-```
-
-#### 2. Download or Build `proclip-win.exe`
-- **From GitHub Actions:** Download the `proclip-windows-x86_64` artifact from the latest [CI run](https://github.com/pranavsomawar17/ProClip/actions) (`proclip-win.exe` + `proclip.exe`).
+#### 1. Download or Build `proclip-win.exe`
+- **From GitHub Actions:** Download the `proclip-windows-x86_64` artifact from the latest [CI run](https://github.com/pranavsomawar17/ProClip/actions) (`proclip-win.exe` for GUI + `proclip.exe` for terminal CLI).
 - **Or build from source** (requires [Rust for Windows](https://www.rust-lang.org/tools/install)):
   ```cmd
   git clone https://github.com/pranavsomawar17/ProClip.git
@@ -127,10 +116,18 @@ reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v Di
   cargo build --release -p proclip-win -p proclip-cli
   ```
 
-#### 3. Run & Auto-Start on Windows
-- Double-click `target\release\proclip-win.exe` to start it in the background.
+#### 2. Run & Auto-Start on Windows
+- Double-click **`proclip-win.exe`** — it opens the GUI immediately and stays running in the background after you press `Esc` or `Enter`. *(Note: `proclip.exe` is the terminal CLI tool; run it from PowerShell or Windows Terminal.)*
 - **Auto-start on login:** Press `Win + R`, type `shell:startup`, press `Enter`, and place a shortcut to `proclip-win.exe` inside that folder.
-- **Controls:** `Win + V` (History), `Win + Shift + V` (Pinned), `Enter` (Copy), **Pin** button / `Ctrl + P` (Pin/Unpin), **Right-click** / `Delete` (Delete), `Esc` (Close).
+- **Controls:**
+  - **`Win + ` `**: Open Clipboard History (latest first)
+  - **`Win + Shift + ` `**: Open Pinned Snippets
+  - **`Enter`**: Copy selected item and close
+  - **Pin button** or **`Ctrl + P`**: Pin / Unpin item
+  - **Right-click** or **`Delete`**: Delete item
+  - **`Esc`**: Hide window
+
+*(Optional: If you also want to disable Windows' built-in `Win + V` clipboard history, go to **Windows Settings → System → Clipboard → Clipboard history → Off**.)*
 
 ---
 
