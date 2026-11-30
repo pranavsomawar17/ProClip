@@ -1,0 +1,12 @@
+pub mod config;
+pub mod error;
+pub mod model;
+pub mod sensitive;
+pub mod store;
+
+pub use config::Config;
+pub use error::{ProClipError, Result};
+pub use model::{
+    ClipboardEntry, EntryKind, EntrySummary, InsertOutcome, ListFilter, PasteBackend, StoreStats,
+};
+pub use store::Store;
