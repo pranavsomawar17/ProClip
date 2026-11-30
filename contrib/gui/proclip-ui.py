@@ -1,0 +1,652 @@
+#!/usr/bin/env python3
+"""
+ProClip GTK4 + LayerShell GUI frontend.
+Talks directly to proclipd over the Unix domain socket for sub-millisecond queries.
+
+Features:
+- Instant pop-in / pop-out (paired with Hyprland `layerrule` `no_anim = true` on namespace `proclip`).
+- Latest-first ordering (no alphabetical reordering).
+- Enter anywhere copies the selected entry and closes immediately.
+- Right-click on any item deletes it immediately (and nothing else).
+- Clickable Pin icon on the preview pane (and Ctrl+P) to pin/unpin entries.
+- Supports both history mode (SUPER+V) and permanent pinned mode (--permanent / SUPER+SHIFT+V).
+"""
+
+import argparse
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Gtk4LayerShell  # noqa: E402
+
+
+def runtime_dir() -> str:
+    return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+
+
+def socket_path() -> str:
+    return os.environ.get("PROCLIP_SOCKET_PATH") or os.path.join(
+        runtime_dir(), "proclip.sock"
+    )
+
+
+def pid_file_path() -> str:
+    return os.path.join(runtime_dir(), "proclip-ui.pid")
+
+
+def toggle_existing_instance() -> bool:
+    """If another proclip-ui is already open, kill it and return True (toggle off)."""
+    pid_path = pid_file_path()
+    if os.path.exists(pid_path):
+        try:
+            with open(pid_path, "r", encoding="utf-8") as f:
+                old_pid = int(f.read().strip())
+            if old_pid != os.getpid():
+                os.kill(old_pid, signal.SIGTERM)
+                try:
+                    os.remove(pid_path)
+                except OSError:
+                    pass
+                return True
+        except (ValueError, ProcessLookupError, PermissionError, OSError):
+            try:
+                os.remove(pid_path)
+            except OSError:
+                pass
+    with open(pid_path, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+    return False
+
+
+def cleanup_pid_file() -> None:
+    pid_path = pid_file_path()
+    try:
+        if os.path.exists(pid_path):
+            with open(pid_path, "r", encoding="utf-8") as f:
+                if f.read().strip() == str(os.getpid()):
+                    os.remove(pid_path)
+    except OSError:
+        pass
+
+
+def ipc_call(payload: dict) -> dict:
+    sock_path = socket_path()
+    if os.path.exists(sock_path):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(3.0)
+                s.connect(sock_path)
+                s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+                chunks = []
+                while True:
+                    data = s.recv(65536)
+                    if not data:
+                        break
+                    chunks.append(data)
+                    if b"\n" in data:
+                        break
+                line = b"".join(chunks).decode("utf-8").strip()
+                if line:
+                    return json.loads(line)
+        except OSError:
+            pass
+    return {"type": "error", "message": "daemon socket unavailable"}
+
+
+def cli_fallback(args: list[str]) -> str:
+    proclip_bin = os.path.expanduser("~/.local/bin/proclip")
+    if not os.path.exists(proclip_bin):
+        proclip_bin = "proclip"
+    res = subprocess.run([proclip_bin, *args], capture_output=True, text=True, check=False)
+    return res.stdout
+
+
+def fetch_entries(query: str, permanent_only: bool) -> list[dict]:
+    pinned_filter = True if permanent_only else None
+    if query.strip():
+        req = {
+            "cmd": "search",
+            "query": query.strip(),
+            "pinned": pinned_filter,
+            "kind": None,
+            "limit": 100,
+            "full": True,
+        }
+    else:
+        req = {
+            "cmd": "list",
+            "pinned": pinned_filter,
+            "kind": None,
+            "limit": 100,
+            "offset": 0,
+            "full": True,
+        }
+
+    resp = ipc_call(req)
+    if resp.get("type") == "full_entries":
+        return resp.get("entries", [])
+
+    # Fallback to CLI
+    cli_args = ["--format", "json"]
+    if query.strip():
+        cli_args += ["search", query.strip(), "--full", "--limit", "100"]
+        if permanent_only:
+            cli_args.append("--permanent")
+    elif permanent_only:
+        cli_args += ["permanent", "--full", "--limit", "100"]
+    else:
+        cli_args += ["history", "--all", "--full", "--limit", "100"]
+    out = cli_fallback(cli_args)
+    try:
+        return json.loads(out) if out.strip() else []
+    except json.JSONDecodeError:
+        return []
+
+
+def format_relative_time(ms: int) -> str:
+    diff = max(0, int(time.time()) - (ms // 1000))
+    if diff < 60:
+        return f"{diff}s ago"
+    if diff < 3600:
+        return f"{diff // 60}m ago"
+    if diff < 86400:
+        return f"{diff // 3600}h ago"
+    return f"{diff // 86400}d ago"
+
+
+def load_ml4w_colors() -> dict[str, str]:
+    colors = {
+        "surface": "#1f1f28",
+        "on_surface": "#dcd7ba",
+        "primary": "#7e9cd8",
+        "on_primary": "#1f1f28",
+        "surface_container": "#2a2a37",
+    }
+    css_path = os.path.expanduser("~/.config/walker/colors.css")
+    if os.path.exists(css_path):
+        try:
+            with open(css_path, "r", encoding="utf-8") as f:
+                content = f.read()
+            for key in list(colors.keys()):
+                m = re.search(rf"@define-color\s+{key}\s+([^;]+);", content)
+                if m:
+                    colors[key] = m.group(1).strip()
+        except OSError:
+            pass
+    return colors
+
+
+class ProClipWindow(Gtk.ApplicationWindow):
+    def __init__(self, app: Gtk.Application, permanent_only: bool):
+        super().__init__(application=app, title="ProClip")
+        self.permanent_only = permanent_only
+        self.entries: list[dict] = []
+        self.selected_entry: dict | None = None
+        self.search_timeout_id: int | None = None
+
+        # Configure Wayland LayerShell for instant overlay popup
+        Gtk4LayerShell.init_for_window(self)
+        Gtk4LayerShell.set_namespace(self, "proclip")
+        Gtk4LayerShell.set_layer(self, Gtk4LayerShell.Layer.OVERLAY)
+        Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.EXCLUSIVE)
+
+        self.set_default_size(860, 520)
+        self.set_resizable(False)
+        self.apply_css()
+
+        # Root container
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        root.add_css_class("proclip-root")
+        self.set_child(root)
+
+        # Header + Search row
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        root.append(header)
+
+        mode_badge = Gtk.Label(
+            label="📌 Pinned Snippets" if permanent_only else "📋 Clipboard History"
+        )
+        mode_badge.add_css_class("mode-badge")
+        header.append(mode_badge)
+
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_hexpand(True)
+        self.search_entry.set_placeholder_text(
+            "Search pinned snippets... (Enter = Copy, Right-click = Delete, Ctrl+P = Pin)"
+            if permanent_only
+            else "Search clipboard... (Enter = Copy, Right-click = Delete, Ctrl+P = Pin)"
+        )
+        self.search_entry.add_css_class("search-input")
+        self.search_entry.connect("search-changed", self.on_search_changed)
+        header.append(self.search_entry)
+
+        # Main split: List (left) + Preview (right)
+        paned = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        paned.set_vexpand(True)
+        root.append(paned)
+
+        # Left: scrollable list
+        list_scroll = Gtk.ScrolledWindow()
+        list_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        list_scroll.set_size_request(380, -1)
+        list_scroll.set_vexpand(True)
+        list_scroll.add_css_class("list-scroll")
+        paned.append(list_scroll)
+
+        self.listbox = Gtk.ListBox()
+        self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.listbox.set_activate_on_single_click(False)
+        self.listbox.add_css_class("entry-list")
+        self.listbox.connect("row-selected", self.on_row_selected)
+        self.listbox.connect("row-activated", self.on_row_activated)
+        list_scroll.set_child(self.listbox)
+
+        # Right: preview card with pin icon button
+        preview_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        preview_box.set_hexpand(True)
+        preview_box.set_vexpand(True)
+        preview_box.add_css_class("preview-pane")
+        paned.append(preview_box)
+
+        # Preview top bar: metadata + Pin icon button
+        preview_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        preview_box.append(preview_header)
+
+        self.preview_meta = Gtk.Label(label="No entry selected")
+        self.preview_meta.set_xalign(0.0)
+        self.preview_meta.set_hexpand(True)
+        self.preview_meta.add_css_class("preview-meta")
+        preview_header.append(self.preview_meta)
+
+        self.pin_button = Gtk.Button()
+        pin_btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        pin_icon = Gtk.Image.new_from_icon_name("view-pin-symbolic")
+        self.pin_label = Gtk.Label(label="Pin")
+        pin_btn_box.append(pin_icon)
+        pin_btn_box.append(self.pin_label)
+        self.pin_button.set_child(pin_btn_box)
+        self.pin_button.set_tooltip_text("Pin / Unpin entry (Ctrl+P)")
+        self.pin_button.add_css_class("pin-button")
+        self.pin_button.set_sensitive(False)
+        self.pin_button.connect("clicked", self.on_pin_clicked)
+        preview_header.append(self.pin_button)
+
+        # Preview content area (stack for text vs image)
+        self.preview_stack = Gtk.Stack()
+        self.preview_stack.set_vexpand(True)
+        self.preview_stack.set_hexpand(True)
+        preview_box.append(self.preview_stack)
+
+        text_scroll = Gtk.ScrolledWindow()
+        text_scroll.set_vexpand(True)
+        text_scroll.set_hexpand(True)
+        self.preview_text = Gtk.TextView()
+        self.preview_text.set_editable(False)
+        self.preview_text.set_cursor_visible(False)
+        self.preview_text.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.preview_text.add_css_class("preview-text")
+        text_scroll.set_child(self.preview_text)
+        self.preview_stack.add_named(text_scroll, "text")
+
+        self.preview_image = Gtk.Picture()
+        self.preview_image.set_can_shrink(True)
+        self.preview_image.set_content_fit(Gtk.ContentFit.CONTAIN)
+        self.preview_stack.add_named(self.preview_image, "image")
+
+        # Footer hint
+        hint = Gtk.Label(
+            label="Enter: Copy & Close   •   ↑/↓: Navigate   •   Pin icon / Ctrl+P: Pin   •   Right-click / Del: Delete   •   Esc: Close"
+        )
+        hint.add_css_class("footer-hint")
+        root.append(hint)
+
+        # Global key controller (CAPTURE phase so Enter / Up / Down work even in SearchEntry)
+        key_ctrl = Gtk.EventControllerKey()
+        key_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        key_ctrl.connect("key-pressed", self.on_key_pressed)
+        self.add_controller(key_ctrl)
+
+        self.refresh_entries("")
+        self.search_entry.grab_focus()
+
+    def apply_css(self) -> None:
+        c = load_ml4w_colors()
+        css = f"""
+        window {{
+            background: transparent;
+        }}
+        .proclip-root {{
+            background-color: {c['surface']};
+            color: {c['on_surface']};
+            border: 2px solid {c['primary']};
+            border-radius: 16px;
+            padding: 16px;
+        }}
+        .mode-badge {{
+            background-color: {c['surface_container']};
+            color: {c['primary']};
+            font-weight: bold;
+            padding: 8px 12px;
+            border-radius: 10px;
+        }}
+        .search-input {{
+            background-color: {c['surface_container']};
+            color: {c['on_surface']};
+            border: 1px solid alpha({c['primary']}, 0.5);
+            border-radius: 10px;
+            padding: 6px 10px;
+        }}
+        .list-scroll {{
+            background: transparent;
+        }}
+        .entry-list {{
+            background: transparent;
+        }}
+        .entry-list row {{
+            border-radius: 10px;
+            padding: 8px 10px;
+            margin-bottom: 4px;
+            color: {c['on_surface']};
+        }}
+        .entry-list row:hover {{
+            background-color: alpha({c['primary']}, 0.18);
+        }}
+        .entry-list row:selected {{
+            background-color: {c['primary']};
+            color: {c['on_primary']};
+        }}
+        .entry-subtext {{
+            font-size: 11px;
+            opacity: 0.7;
+        }}
+        .preview-pane {{
+            background-color: {c['surface_container']};
+            border-radius: 12px;
+            padding: 12px;
+        }}
+        .preview-meta {{
+            font-size: 12px;
+            opacity: 0.8;
+        }}
+        .pin-button {{
+            padding: 6px 10px;
+            border-radius: 8px;
+            background-color: alpha({c['primary']}, 0.18);
+            color: {c['on_surface']};
+        }}
+        .pin-button:hover {{
+            background-color: alpha({c['primary']}, 0.35);
+        }}
+        .pin-button.pinned {{
+            background-color: {c['primary']};
+            color: {c['on_primary']};
+        }}
+        .preview-text {{
+            background: transparent;
+            color: {c['on_surface']};
+            font-family: monospace;
+            font-size: 13px;
+        }}
+        .footer-hint {{
+            font-size: 11px;
+            opacity: 0.6;
+        }}
+        """
+        provider = Gtk.CssProvider()
+        provider.load_from_data(css.encode("utf-8"))
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(),
+            provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
+    def refresh_entries(self, query: str, preserve_index: int = 0) -> None:
+        self.entries = fetch_entries(query, self.permanent_only)
+
+        while True:
+            row = self.listbox.get_row_at_index(0)
+            if row is None:
+                break
+            self.listbox.remove(row)
+
+        for idx, item in enumerate(self.entries):
+            row = self.build_row(item, idx)
+            self.listbox.append(row)
+
+        if self.entries:
+            target = min(max(0, preserve_index), len(self.entries) - 1)
+            row = self.listbox.get_row_at_index(target)
+            if row is not None:
+                self.listbox.select_row(row)
+        else:
+            self.update_preview(None)
+
+    def build_row(self, item: dict, idx: int) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow()
+        row.entry_data = item  # type: ignore[attr-defined]
+        row.entry_index = idx  # type: ignore[attr-defined]
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.set_child(box)
+
+        if item.get("thumb_path") and os.path.exists(item["thumb_path"]):
+            img = Gtk.Image.new_from_file(item["thumb_path"])
+            img.set_pixel_size(28)
+            box.append(img)
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        vbox.set_hexpand(True)
+        box.append(vbox)
+
+        title = Gtk.Label(label=item.get("preview") or "")
+        title.set_xalign(0.0)
+        title.set_ellipsize(3)  # Pango.EllipsizeMode.END
+        title.set_max_width_chars(42)
+        vbox.append(title)
+
+        rel = format_relative_time(item.get("last_used_at", 0))
+        sub_str = f"📌 Pinned · {rel}" if item.get("is_pinned") else rel
+        sub = Gtk.Label(label=sub_str)
+        sub.set_xalign(0.0)
+        sub.add_css_class("entry-subtext")
+        vbox.append(sub)
+
+        # Right-click ONLY deletes this item (and nothing else)
+        right_click = Gtk.GestureClick()
+        right_click.set_button(3)
+        right_click.connect("pressed", self.on_row_right_click, item, idx)
+        row.add_controller(right_click)
+
+        return row
+
+    def on_row_selected(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
+        if row is None:
+            self.update_preview(None)
+            return
+        self.update_preview(getattr(row, "entry_data", None))
+
+    def on_row_activated(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
+        item = getattr(row, "entry_data", None)
+        if item:
+            self.copy_and_close(item["id"])
+
+    def on_row_right_click(
+        self,
+        gesture: Gtk.GestureClick,
+        _n_press: int,
+        _x: float,
+        _y: float,
+        item: dict,
+        idx: int,
+    ) -> None:
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self.delete_entry(item["id"], idx)
+
+    def update_preview(self, item: dict | None) -> None:
+        self.selected_entry = item
+        if item is None:
+            self.preview_meta.set_text("No entries")
+            self.pin_button.set_sensitive(False)
+            self.pin_button.remove_css_class("pinned")
+            self.preview_text.get_buffer().set_text("")
+            self.preview_stack.set_visible_child_name("text")
+            return
+
+        self.pin_button.set_sensitive(True)
+        if item.get("is_pinned"):
+            self.pin_button.add_css_class("pinned")
+            self.pin_label.set_text("Pinned")
+        else:
+            self.pin_button.remove_css_class("pinned")
+            self.pin_label.set_text("Pin")
+
+        rel = format_relative_time(item.get("last_used_at", 0))
+        mime = item.get("mime_type", "")
+        size = item.get("byte_size", 0)
+        self.preview_meta.set_text(f"{mime}  •  {size} B  •  {rel}")
+
+        kind = item.get("kind")
+        if kind in ("image", "gif") and item.get("blob_path") and os.path.exists(item["blob_path"]):
+            self.preview_image.set_file(Gio.File.new_for_path(item["blob_path"]))
+            self.preview_stack.set_visible_child_name("image")
+        else:
+            full_text = item.get("text_content") or item.get("preview") or ""
+            self.preview_text.get_buffer().set_text(full_text)
+            self.preview_stack.set_visible_child_name("text")
+
+    def on_search_changed(self, entry: Gtk.SearchEntry) -> None:
+        if self.search_timeout_id is not None:
+            GLib.source_remove(self.search_timeout_id)
+        query = entry.get_text()
+        self.search_timeout_id = GLib.timeout_add(
+            40, lambda: self._run_debounced_search(query)
+        )
+
+    def _run_debounced_search(self, query: str) -> bool:
+        self.search_timeout_id = None
+        self.refresh_entries(query)
+        return False
+
+    def on_pin_clicked(self, _btn: Gtk.Button) -> None:
+        self.toggle_pin_selected()
+
+    def toggle_pin_selected(self) -> None:
+        if not self.selected_entry:
+            return
+        entry_id = self.selected_entry["id"]
+        is_pinned = self.selected_entry.get("is_pinned", False)
+        row = self.listbox.get_selected_row()
+        idx = row.get_index() if row else 0
+
+        cmd = "unpin" if is_pinned else "pin"
+        resp = ipc_call({"cmd": cmd, "id": entry_id})
+        if resp.get("type") == "error":
+            cli_fallback([cmd, str(entry_id)])
+
+        self.refresh_entries(self.search_entry.get_text(), preserve_index=idx)
+
+    def delete_entry(self, entry_id: int, preserve_index: int) -> None:
+        resp = ipc_call({"cmd": "delete", "id": entry_id})
+        if resp.get("type") == "error":
+            cli_fallback(["delete", str(entry_id)])
+        self.refresh_entries(self.search_entry.get_text(), preserve_index=preserve_index)
+
+    def copy_and_close(self, entry_id: int) -> None:
+        resp = ipc_call({"cmd": "copy", "id": entry_id})
+        if resp.get("type") == "error":
+            cli_fallback(["copy", str(entry_id)])
+        cleanup_pid_file()
+        self.get_application().quit()
+
+    def move_selection(self, delta: int) -> None:
+        if not self.entries:
+            return
+        row = self.listbox.get_selected_row()
+        cur = row.get_index() if row else 0
+        nxt = max(0, min(len(self.entries) - 1, cur + delta))
+        target_row = self.listbox.get_row_at_index(nxt)
+        if target_row is not None:
+            self.listbox.select_row(target_row)
+            target_row.grab_focus()
+            self.search_entry.grab_focus()
+            self.search_entry.set_position(-1)
+
+    def on_key_pressed(
+        self,
+        _ctrl: Gtk.EventControllerKey,
+        keyval: int,
+        _keycode: int,
+        state: Gdk.ModifierType,
+    ) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            cleanup_pid_file()
+            self.get_application().quit()
+            return True
+
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if self.selected_entry:
+                self.copy_and_close(self.selected_entry["id"])
+            return True
+
+        if keyval == Gdk.KEY_Down:
+            self.move_selection(1)
+            return True
+
+        if keyval == Gdk.KEY_Up:
+            self.move_selection(-1)
+            return True
+
+        if keyval == Gdk.KEY_Delete:
+            if self.selected_entry:
+                row = self.listbox.get_selected_row()
+                idx = row.get_index() if row else 0
+                self.delete_entry(self.selected_entry["id"], idx)
+            return True
+
+        ctrl_held = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        if ctrl_held and keyval in (Gdk.KEY_p, Gdk.KEY_P):
+            self.toggle_pin_selected()
+            return True
+
+        return False
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="ProClip GTK4 LayerShell UI")
+    parser.add_argument(
+        "--permanent",
+        action="store_true",
+        help="Show only permanently pinned snippets (SUPER+SHIFT+V)",
+    )
+    args, unknown = parser.parse_known_args()
+
+    if toggle_existing_instance():
+        return 0
+
+    signal.signal(signal.SIGTERM, lambda *_: (cleanup_pid_file(), sys.exit(0)))
+    signal.signal(signal.SIGINT, lambda *_: (cleanup_pid_file(), sys.exit(0)))
+
+    app = Gtk.Application(application_id="io.proclip.ui")
+
+    def on_activate(gtk_app: Gtk.Application) -> None:
+        win = ProClipWindow(gtk_app, permanent_only=args.permanent)
+        win.present()
+
+    app.connect("activate", on_activate)
+    try:
+        return app.run([sys.argv[0], *unknown])
+    finally:
+        cleanup_pid_file()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

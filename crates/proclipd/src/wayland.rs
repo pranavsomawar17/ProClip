@@ -1,5 +1,7 @@
+use crate::ipc::DaemonState;
 use anyhow::{Context, Result};
-use proclip_core::{sensitive, Config, Store};
+use proclip_core::store::compute_hash;
+use proclip_core::{ipc as core_ipc, sensitive, Config, EntryKind, IpcRequest, Store};
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,6 +9,14 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use tracing::{debug, info, warn};
+
+const PREFERRED_IMAGE_MIMES: &[&str] = &[
+    "image/gif",
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/webp",
+];
 
 const PREFERRED_TEXT_MIMES: &[&str] = &[
     "text/plain;charset=utf-8",
@@ -77,68 +87,146 @@ pub fn run_watch_loop(running: Arc<AtomicBool>) -> Result<()> {
 }
 
 /// Invoked by `wl-paste --watch` on every Wayland clipboard selection change.
+/// Sends the event over the daemon's Unix socket when available (fast path, with echo suppression),
+/// falling back to direct SQLite access if the daemon socket is not listening.
 pub fn ingest_clipboard_event(config: Config) -> Result<()> {
-    let store = Store::open(config)?;
-
     // Drain stdin so wl-paste does not receive SIGPIPE even if we skip storing.
     let mut stdin_buf = Vec::new();
     let _ = io::stdin().read_to_end(&mut stdin_buf);
 
-    if store.is_private_mode()? {
-        debug!("private mode active; ignoring clipboard event");
+    let socket_path = config.resolved_socket_path();
+    let offered_mimes = list_clipboard_mimes().unwrap_or_default();
+
+    let (mime_type, payload) = match resolve_clipboard_payload(&offered_mimes, stdin_buf) {
+        Some(pair) => pair,
+        None => return Ok(()),
+    };
+
+    if socket_path.exists() {
+        let req = IpcRequest::Ingest {
+            mime_type: Some(mime_type.clone()),
+            payload: Some(payload.clone()),
+        };
+        if core_ipc::send_request(&socket_path, &req).is_ok() {
+            return Ok(());
+        }
+    }
+
+    // Fallback when daemon socket is unavailable
+    let store = Store::open(config)?;
+    if store.config().ignore_sensitive && sensitive::has_sensitive_mime(&offered_mimes) {
+        return Ok(());
+    }
+    ingest_into_store(&store, &mime_type, &payload, None)
+}
+
+/// Called inside the running daemon via IPC when a clipboard event arrives.
+pub fn ingest_via_state(
+    state: &DaemonState,
+    mime_type: Option<String>,
+    payload: Option<Vec<u8>>,
+) -> Result<()> {
+    let offered_mimes = list_clipboard_mimes().unwrap_or_default();
+    let (mime, bytes) = match (mime_type, payload) {
+        (Some(m), Some(b)) if !b.is_empty() => (m, b),
+        _ => match resolve_clipboard_payload(&offered_mimes, Vec::new()) {
+            Some(pair) => pair,
+            None => return Ok(()),
+        },
+    };
+
+    let content_hash = compute_hash(&mime, &bytes);
+    if state.is_recent_restore(&content_hash) {
+        debug!(mime = %mime, "suppressing self-triggered clipboard restore echo");
         return Ok(());
     }
 
-    let offered_mimes = list_clipboard_mimes().unwrap_or_default();
+    let store = state.store.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
     if store.config().ignore_sensitive && sensitive::has_sensitive_mime(&offered_mimes) {
         debug!("sensitive MIME hint detected; skipping entry");
         return Ok(());
     }
 
-    // Select preferred text/HTML MIME type (binary image/GIF support lands in Steps 7-8).
-    let selected_mime = select_text_mime(&offered_mimes);
-    let (mime, raw_bytes) = match selected_mime {
-        Some(mime) => {
-            if !stdin_buf.is_empty() && mime.starts_with("text/plain") {
-                (mime, stdin_buf)
-            } else {
-                match read_clipboard_mime(&mime) {
-                    Ok(bytes) if !bytes.is_empty() => (mime, bytes),
-                    _ => return Ok(()),
-                }
+    ingest_into_store(&store, &mime, &bytes, None)
+}
+
+fn resolve_clipboard_payload(
+    offered_mimes: &[String],
+    stdin_buf: Vec<u8>,
+) -> Option<(String, Vec<u8>)> {
+    if let Some(img_mime) = select_image_mime(offered_mimes) {
+        if let Ok(bytes) = read_clipboard_mime(&img_mime) {
+            if !bytes.is_empty() {
+                return Some((img_mime, bytes));
             }
         }
-        None => {
-            if !stdin_buf.is_empty() {
-                ("text/plain;charset=utf-8".to_string(), stdin_buf)
-            } else {
-                debug!("no supported text MIME type offered ({:?}); skipping", offered_mimes);
+    }
+
+    if let Some(text_mime) = select_text_mime(offered_mimes) {
+        if !stdin_buf.is_empty() && text_mime.starts_with("text/plain") {
+            return Some((text_mime, stdin_buf));
+        }
+        if let Ok(bytes) = read_clipboard_mime(&text_mime) {
+            if !bytes.is_empty() {
+                return Some((text_mime, bytes));
+            }
+        }
+    }
+
+    if !stdin_buf.is_empty() {
+        return Some(("text/plain;charset=utf-8".to_string(), stdin_buf));
+    }
+
+    debug!("no supported MIME type offered ({:?}); skipping", offered_mimes);
+    None
+}
+
+fn ingest_into_store(
+    store: &Store,
+    mime: &str,
+    bytes: &[u8],
+    source_app: Option<&str>,
+) -> Result<()> {
+    if store.is_private_mode()? {
+        debug!("private mode active; ignoring clipboard event");
+        return Ok(());
+    }
+
+    let kind = EntryKind::from_mime(mime);
+    match kind {
+        EntryKind::Image | EntryKind::Gif => {
+            let outcome = store.insert_blob(bytes, mime, source_app)?;
+            debug!(
+                id = outcome.id,
+                deduplicated = outcome.deduplicated,
+                mime = %mime,
+                bytes = bytes.len(),
+                "stored binary clipboard entry"
+            );
+        }
+        _ => {
+            let Ok(text) = String::from_utf8(bytes.to_vec()) else {
+                debug!("clipboard payload is non-UTF-8 ({mime}); storing as blob");
+                let outcome = store.insert_blob(bytes, mime, source_app)?;
+                debug!(id = outcome.id, mime = %mime, "stored binary clipboard entry");
+                return Ok(());
+            };
+            if text.trim().is_empty() {
                 return Ok(());
             }
+            if store.config().ignore_sensitive && sensitive::looks_sensitive_text(&text) {
+                debug!("sensitive content heuristic matched; skipping entry");
+                return Ok(());
+            }
+            let outcome = store.insert_text(&text, mime, source_app)?;
+            debug!(
+                id = outcome.id,
+                deduplicated = outcome.deduplicated,
+                mime = %mime,
+                "stored text clipboard entry"
+            );
         }
-    };
-
-    let Ok(text) = String::from_utf8(raw_bytes) else {
-        debug!("clipboard payload is non-UTF-8 binary ({mime}); skipping in text-only stage");
-        return Ok(());
-    };
-
-    if text.trim().is_empty() {
-        return Ok(());
     }
-
-    if store.config().ignore_sensitive && sensitive::looks_sensitive_text(&text) {
-        debug!("sensitive content heuristic matched; skipping entry");
-        return Ok(());
-    }
-
-    let outcome = store.insert_text(&text, &mime, None)?;
-    debug!(
-        id = outcome.id,
-        deduplicated = outcome.deduplicated,
-        mime = %mime,
-        "stored clipboard entry"
-    );
     Ok(())
 }
 
@@ -157,6 +245,18 @@ fn list_clipboard_mimes() -> Result<Vec<String>> {
         .filter(|l| !l.is_empty())
         .map(ToString::to_string)
         .collect())
+}
+
+fn select_image_mime(offered: &[String]) -> Option<String> {
+    for preferred in PREFERRED_IMAGE_MIMES {
+        if let Some(found) = offered.iter().find(|m| m.eq_ignore_ascii_case(preferred)) {
+            return Some(found.clone());
+        }
+    }
+    offered
+        .iter()
+        .find(|m| m.to_ascii_lowercase().starts_with("image/"))
+        .cloned()
 }
 
 fn select_text_mime(offered: &[String]) -> Option<String> {

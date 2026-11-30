@@ -1,10 +1,14 @@
+mod ipc;
 mod wayland;
 
 use anyhow::Result;
 use clap::Parser;
+use ipc::DaemonState;
 use proclip_core::{Config, Store};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::thread;
+use tracing::warn;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -30,8 +34,9 @@ fn main() -> Result<()> {
         return wayland::ingest_clipboard_event(config);
     }
 
-    // Initialize SQLite database eagerly on startup so CLI queries always succeed.
-    let _store = Store::open(config)?;
+    let socket_path = config.resolved_socket_path();
+    let store = Store::open(config)?;
+    let state = Arc::new(DaemonState::new(store));
 
     let running = Arc::new(AtomicBool::new(true));
     let signal_flag = Arc::clone(&running);
@@ -39,5 +44,15 @@ fn main() -> Result<()> {
         signal_flag.store(false, Ordering::SeqCst);
     })?;
 
-    wayland::run_watch_loop(running)
+    let ipc_state = Arc::clone(&state);
+    let ipc_running = Arc::clone(&running);
+    let ipc_handle = thread::spawn(move || {
+        if let Err(err) = ipc::run_ipc_server(ipc_state, socket_path, ipc_running) {
+            warn!("IPC server stopped: {err}");
+        }
+    });
+
+    let watch_res = wayland::run_watch_loop(running);
+    let _ = ipc_handle.join();
+    watch_res
 }

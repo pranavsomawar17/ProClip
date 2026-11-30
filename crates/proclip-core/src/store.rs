@@ -142,6 +142,90 @@ impl Store {
         })
     }
 
+    /// Insert or deduplicate a binary clipboard entry (PNG, JPEG, animated GIF, etc.).
+    /// Original bytes are stored verbatim in `blobs_dir`; a 128x128 PNG thumbnail is cached
+    /// in `thumbs_dir` when the image format is supported.
+    pub fn insert_blob(
+        &self,
+        bytes: &[u8],
+        mime_type: &str,
+        source_app: Option<&str>,
+    ) -> Result<InsertOutcome> {
+        if bytes.is_empty() {
+            return Err(ProClipError::InvalidInput(
+                "cannot store empty clipboard blob".to_string(),
+            ));
+        }
+
+        let now = Utc::now().timestamp_millis();
+        let content_hash = compute_hash(mime_type, bytes);
+        let kind = EntryKind::from_mime(mime_type);
+        let byte_size = bytes.len() as i64;
+
+        let existing_id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM entries WHERE content_hash = ?1",
+                params![content_hash],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if let Some(id) = existing_id {
+            self.conn.execute(
+                "UPDATE entries
+                 SET last_used_at = ?1,
+                     use_count = use_count + 1,
+                     source_app = COALESCE(?2, source_app)
+                 WHERE id = ?3",
+                params![now, source_app, id],
+            )?;
+            return Ok(InsertOutcome {
+                id,
+                deduplicated: true,
+            });
+        }
+
+        let blobs_dir = self.config.resolved_blobs_dir();
+        let thumbs_dir = self.config.resolved_thumbs_dir();
+        fs::create_dir_all(&blobs_dir)?;
+        fs::create_dir_all(&thumbs_dir)?;
+
+        let ext = mime_extension(mime_type);
+        let blob_file = blobs_dir.join(format!("{content_hash}.{ext}"));
+        fs::write(&blob_file, bytes)?;
+        let blob_path = blob_file.to_string_lossy().into_owned();
+
+        let (dims, thumb_path) = generate_thumbnail(bytes, &thumbs_dir, &content_hash);
+        let preview = format_blob_preview(kind, dims, bytes.len());
+
+        self.conn.execute(
+            "INSERT INTO entries (
+                content_hash, mime_type, kind, text_content, preview,
+                blob_path, thumb_path, byte_size, source_app, is_pinned, pinned_at,
+                created_at, last_used_at, use_count
+            ) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, 0, NULL, ?9, ?9, 1)",
+            params![
+                content_hash,
+                mime_type,
+                kind.as_str(),
+                preview,
+                blob_path,
+                thumb_path,
+                byte_size,
+                source_app,
+                now
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.prune_history()?;
+
+        Ok(InsertOutcome {
+            id,
+            deduplicated: false,
+        })
+    }
+
     pub fn get_entry(&self, id: i64) -> Result<ClipboardEntry> {
         self.conn
             .query_row(
@@ -163,7 +247,7 @@ impl Store {
         let pinned_param: Option<i64> = filter.pinned.map(|b| if b { 1 } else { 0 });
         let kind_param: Option<&str> = filter.kind.map(|k| k.as_str());
 
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, mime_type, kind, preview, byte_size, is_pinned,
                     pinned_at, created_at, last_used_at, use_count, source_app, thumb_path
              FROM entries
@@ -195,7 +279,7 @@ impl Store {
         let kind_param: Option<&str> = filter.kind.map(|k| k.as_str());
 
         if let Some(fts_query) = build_fts_query(trimmed) {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = self.conn.prepare_cached(
                 "SELECT e.id, e.mime_type, e.kind, e.preview, e.byte_size, e.is_pinned,
                         e.pinned_at, e.created_at, e.last_used_at, e.use_count,
                         e.source_app, e.thumb_path
@@ -223,7 +307,7 @@ impl Store {
 
         // Substring fallback (e.g. URLs, symbols, or infix fragments not matched by FTS prefix)
         let like_pattern = format!("%{}%", escape_like(trimmed));
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, mime_type, kind, preview, byte_size, is_pinned,
                     pinned_at, created_at, last_used_at, use_count, source_app, thumb_path
              FROM entries
@@ -237,6 +321,93 @@ impl Store {
         let rows = stmt.query_map(
             params![like_pattern, pinned_param, kind_param, limit, offset],
             row_to_summary,
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_full(&self, filter: &ListFilter) -> Result<Vec<ClipboardEntry>> {
+        let limit = if filter.limit == 0 { 50 } else { filter.limit } as i64;
+        let offset = filter.offset as i64;
+        let pinned_param: Option<i64> = filter.pinned.map(|b| if b { 1 } else { 0 });
+        let kind_param: Option<&str> = filter.kind.map(|k| k.as_str());
+
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, content_hash, mime_type, kind, text_content, preview,
+                    blob_path, thumb_path, byte_size, source_app, is_pinned,
+                    pinned_at, created_at, last_used_at, use_count
+             FROM entries
+             WHERE (?1 IS NULL OR is_pinned = ?1)
+               AND (?2 IS NULL OR kind = ?2)
+             ORDER BY last_used_at DESC, id DESC
+             LIMIT ?3 OFFSET ?4",
+        )?;
+
+        let rows = stmt.query_map(params![pinned_param, kind_param, limit, offset], row_to_entry)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn search_full(&self, query: &str, filter: &ListFilter) -> Result<Vec<ClipboardEntry>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return self.list_full(filter);
+        }
+
+        let limit = if filter.limit == 0 { 50 } else { filter.limit } as i64;
+        let offset = filter.offset as i64;
+        let pinned_param: Option<i64> = filter.pinned.map(|b| if b { 1 } else { 0 });
+        let kind_param: Option<&str> = filter.kind.map(|k| k.as_str());
+
+        if let Some(fts_query) = build_fts_query(trimmed) {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT e.id, e.content_hash, e.mime_type, e.kind, e.text_content, e.preview,
+                        e.blob_path, e.thumb_path, e.byte_size, e.source_app, e.is_pinned,
+                        e.pinned_at, e.created_at, e.last_used_at, e.use_count
+                 FROM entries_fts f
+                 JOIN entries e ON e.id = f.rowid
+                 WHERE entries_fts MATCH ?1
+                   AND (?2 IS NULL OR e.is_pinned = ?2)
+                   AND (?3 IS NULL OR e.kind = ?3)
+                 ORDER BY bm25(entries_fts), e.last_used_at DESC
+                 LIMIT ?4 OFFSET ?5",
+            )?;
+
+            let rows = stmt.query_map(
+                params![fts_query, pinned_param, kind_param, limit, offset],
+                row_to_entry,
+            )?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            if !out.is_empty() {
+                return Ok(out);
+            }
+        }
+
+        let like_pattern = format!("%{}%", escape_like(trimmed));
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, content_hash, mime_type, kind, text_content, preview,
+                    blob_path, thumb_path, byte_size, source_app, is_pinned,
+                    pinned_at, created_at, last_used_at, use_count
+             FROM entries
+             WHERE (COALESCE(text_content, '') LIKE ?1 ESCAPE '\\' OR preview LIKE ?1 ESCAPE '\\')
+               AND (?2 IS NULL OR is_pinned = ?2)
+               AND (?3 IS NULL OR kind = ?3)
+             ORDER BY last_used_at DESC, id DESC
+             LIMIT ?4 OFFSET ?5",
+        )?;
+
+        let rows = stmt.query_map(
+            params![like_pattern, pinned_param, kind_param, limit, offset],
+            row_to_entry,
         )?;
         let mut out = Vec::new();
         for row in rows {
@@ -276,23 +447,44 @@ impl Store {
     }
 
     pub fn delete(&self, id: i64) -> Result<()> {
-        let changed = self
+        let paths: Option<(Option<String>, Option<String>)> = self
             .conn
-            .execute("DELETE FROM entries WHERE id = ?1", params![id])?;
-        if changed == 0 {
+            .query_row(
+                "SELECT blob_path, thumb_path FROM entries WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((blob_path, thumb_path)) = paths else {
             return Err(ProClipError::NotFound(id));
-        }
+        };
+        self.conn
+            .execute("DELETE FROM entries WHERE id = ?1", params![id])?;
+        remove_entry_files(blob_path.as_deref(), thumb_path.as_deref());
         Ok(())
     }
 
     /// Clear temporary history while preserving pinned entries unless `include_pinned` is true.
     pub fn clear(&self, include_pinned: bool) -> Result<usize> {
+        let query = if include_pinned {
+            "SELECT blob_path, thumb_path FROM entries WHERE blob_path IS NOT NULL OR thumb_path IS NOT NULL"
+        } else {
+            "SELECT blob_path, thumb_path FROM entries WHERE is_pinned = 0 AND (blob_path IS NOT NULL OR thumb_path IS NOT NULL)"
+        };
+        let mut stmt = self.conn.prepare(query)?;
+        let files: Vec<(Option<String>, Option<String>)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
         let deleted = if include_pinned {
             self.conn.execute("DELETE FROM entries", [])?
         } else {
             self.conn
                 .execute("DELETE FROM entries WHERE is_pinned = 0", [])?
         };
+        for (blob, thumb) in files {
+            remove_entry_files(blob.as_deref(), thumb.as_deref());
+        }
         Ok(deleted)
     }
 
@@ -305,16 +497,27 @@ impl Store {
         if self.config.max_age_days > 0 {
             let cutoff_ms = Utc::now().timestamp_millis()
                 - (self.config.max_age_days as i64 * 86_400_000);
-            removed += self.conn.execute(
-                "DELETE FROM entries WHERE is_pinned = 0 AND last_used_at < ?1",
-                params![cutoff_ms],
+            let mut stmt = self.conn.prepare(
+                "SELECT id, blob_path, thumb_path FROM entries
+                 WHERE is_pinned = 0 AND last_used_at < ?1",
             )?;
+            let expired: Vec<(i64, Option<String>, Option<String>)> = stmt
+                .query_map(params![cutoff_ms], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            for (id, blob, thumb) in expired {
+                removed += self
+                    .conn
+                    .execute("DELETE FROM entries WHERE id = ?1", params![id])?;
+                remove_entry_files(blob.as_deref(), thumb.as_deref());
+            }
         }
 
         // 2. Max entry count retention
         if self.config.max_history_entries > 0 {
-            removed += self.conn.execute(
-                "DELETE FROM entries
+            let mut stmt = self.conn.prepare(
+                "SELECT id, blob_path, thumb_path FROM entries
                  WHERE is_pinned = 0
                    AND id NOT IN (
                        SELECT id FROM entries
@@ -322,8 +525,18 @@ impl Store {
                        ORDER BY last_used_at DESC, id DESC
                        LIMIT ?1
                    )",
-                params![self.config.max_history_entries as i64],
             )?;
+            let overflow: Vec<(i64, Option<String>, Option<String>)> = stmt
+                .query_map(params![self.config.max_history_entries as i64], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            for (id, blob, thumb) in overflow {
+                removed += self
+                    .conn
+                    .execute("DELETE FROM entries WHERE id = ?1", params![id])?;
+                remove_entry_files(blob.as_deref(), thumb.as_deref());
+            }
         }
 
         // 3. Max storage bytes retention (oldest unpinned entries first)
@@ -335,21 +548,22 @@ impl Store {
             )?;
             let limit = self.config.max_storage_bytes as i64;
             while total_bytes > limit {
-                let oldest: Option<(i64, i64)> = self
+                let oldest: Option<(i64, i64, Option<String>, Option<String>)> = self
                     .conn
                     .query_row(
-                        "SELECT id, byte_size FROM entries
+                        "SELECT id, byte_size, blob_path, thumb_path FROM entries
                          WHERE is_pinned = 0
                          ORDER BY last_used_at ASC, id ASC
                          LIMIT 1",
                         [],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                     )
                     .optional()?;
                 match oldest {
-                    Some((id, sz)) => {
+                    Some((id, sz, blob, thumb)) => {
                         self.conn
                             .execute("DELETE FROM entries WHERE id = ?1", params![id])?;
+                        remove_entry_files(blob.as_deref(), thumb.as_deref());
                         total_bytes -= sz;
                         removed += 1;
                     }
@@ -404,6 +618,67 @@ pub fn make_preview(text: &str, max_chars: usize) -> String {
         format!("{preview}…")
     } else {
         preview
+    }
+}
+
+fn mime_extension(mime_type: &str) -> &'static str {
+    let lower = mime_type.to_ascii_lowercase();
+    if lower.starts_with("image/png") {
+        "png"
+    } else if lower.starts_with("image/jpeg") || lower.starts_with("image/jpg") {
+        "jpg"
+    } else if lower.starts_with("image/gif") {
+        "gif"
+    } else if lower.starts_with("image/webp") {
+        "webp"
+    } else {
+        "bin"
+    }
+}
+
+fn generate_thumbnail(
+    bytes: &[u8],
+    thumbs_dir: &Path,
+    content_hash: &str,
+) -> (Option<(u32, u32)>, Option<String>) {
+    let Ok(img) = image::load_from_memory(bytes) else {
+        return (None, None);
+    };
+    let dims = (img.width(), img.height());
+    let thumb = img.thumbnail(128, 128);
+    let thumb_file = thumbs_dir.join(format!("{content_hash}.png"));
+    if thumb.save(&thumb_file).is_ok() {
+        (Some(dims), Some(thumb_file.to_string_lossy().into_owned()))
+    } else {
+        (Some(dims), None)
+    }
+}
+
+fn format_blob_preview(kind: EntryKind, dims: Option<(u32, u32)>, byte_len: usize) -> String {
+    let label = match kind {
+        EntryKind::Gif => "GIF",
+        EntryKind::Image => "Image",
+        _ => "Binary",
+    };
+    let size_str = if byte_len >= 1024 * 1024 {
+        format!("{:.1} MB", byte_len as f64 / (1024.0 * 1024.0))
+    } else if byte_len >= 1024 {
+        format!("{:.1} KB", byte_len as f64 / 1024.0)
+    } else {
+        format!("{byte_len} B")
+    };
+    match dims {
+        Some((w, h)) => format!("[{label} {w}x{h} · {size_str}]"),
+        None => format!("[{label} · {size_str}]"),
+    }
+}
+
+fn remove_entry_files(blob_path: Option<&str>, thumb_path: Option<&str>) {
+    if let Some(p) = blob_path {
+        let _ = fs::remove_file(p);
+    }
+    if let Some(p) = thumb_path {
+        let _ = fs::remove_file(p);
     }
 }
 
@@ -552,5 +827,50 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, a.id);
+    }
+
+    #[test]
+    fn blob_insert_thumbnail_and_delete_cleanup() {
+        let tmp = std::env::temp_dir().join(format!(
+            "proclip_test_blobs_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let cfg = Config {
+            max_history_entries: 100,
+            max_storage_bytes: 0,
+            max_age_days: 0,
+            blobs_dir: Some(tmp.clone()),
+            ..Config::default()
+        };
+        let store = Store::open_in_memory(cfg).unwrap();
+
+        // Minimal 1x1 PNG generated in-memory
+        let mut png_bytes = Vec::new();
+        let img = image::DynamicImage::new_rgba8(2, 2);
+        img.write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+
+        let out1 = store.insert_blob(&png_bytes, "image/png", None).unwrap();
+        assert!(!out1.deduplicated);
+
+        let out2 = store.insert_blob(&png_bytes, "image/png", None).unwrap();
+        assert!(out2.deduplicated);
+        assert_eq!(out1.id, out2.id);
+
+        let entry = store.get_entry(out1.id).unwrap();
+        assert_eq!(entry.kind, EntryKind::Image);
+        assert!(entry.preview.contains("Image 2x2"));
+        let blob_path = entry.blob_path.as_ref().unwrap();
+        let thumb_path = entry.thumb_path.as_ref().unwrap();
+        assert!(Path::new(blob_path).exists());
+        assert!(Path::new(thumb_path).exists());
+
+        store.delete(out1.id).unwrap();
+        assert!(!Path::new(blob_path).exists());
+        assert!(!Path::new(thumb_path).exists());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

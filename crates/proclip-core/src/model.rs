@@ -127,6 +127,17 @@ pub struct ListFilter {
     pub offset: usize,
 }
 
+/// Deterministic text expansion shortcut (e.g. `;email` -> `user@example.com`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Expansion {
+    pub id: i64,
+    pub trigger: String,
+    pub replacement: String,
+    pub enabled: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 /// Future pluggable backend trait for automatic paste (Section 8).
 /// Kept isolated from core storage because Wayland input injection has compositor restrictions.
 pub trait PasteBackend {

@@ -23,6 +23,12 @@ pub struct Config {
     pub db_path: Option<PathBuf>,
     /// Optional override for binary blob storage directory (Steps 7-8).
     pub blobs_dir: Option<PathBuf>,
+    /// Automatically simulate paste (Ctrl+V) after restoring an entry (Step 10).
+    pub auto_paste: bool,
+    /// Pluggable paste backend name: "wtype", "ydotool", or "none" (Step 10).
+    pub paste_backend: String,
+    /// Delay in milliseconds before simulating paste so window focus settles.
+    pub paste_delay_ms: u64,
 }
 
 impl Default for Config {
@@ -40,6 +46,9 @@ impl Default for Config {
             ],
             db_path: None,
             blobs_dir: None,
+            auto_paste: false,
+            paste_backend: "wtype".to_string(),
+            paste_delay_ms: 50,
         }
     }
 }
@@ -80,6 +89,20 @@ impl Config {
         } else {
             PathBuf::from("blobs")
         }
+    }
+
+    pub fn resolved_thumbs_dir(&self) -> PathBuf {
+        self.resolved_blobs_dir().join("thumbs")
+    }
+
+    pub fn resolved_socket_path(&self) -> PathBuf {
+        if let Ok(env_path) = std::env::var("PROCLIP_SOCKET_PATH") {
+            return PathBuf::from(env_path);
+        }
+        if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+            return PathBuf::from(runtime_dir).join("proclip.sock");
+        }
+        std::env::temp_dir().join("proclip.sock")
     }
 
     pub fn load() -> Result<Self> {

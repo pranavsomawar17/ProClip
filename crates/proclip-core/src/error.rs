@@ -11,6 +11,12 @@ pub enum ProClipError {
     #[error("config parse error: {0}")]
     ConfigParse(#[from] toml::de::Error),
 
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("ipc error: {0}")]
+    Ipc(String),
+
     #[error("entry {0} not found")]
     NotFound(i64),
 
