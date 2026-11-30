@@ -200,17 +200,30 @@ journalctl --user -u proclipd.service -f     # Follow daemon logs
 
 ## 9. Windows Usage (`proclip-win.exe`)
 
-`proclip-win.exe` combines the background clipboard listener and the native Win32 popup UI into a single executable.
+`proclip-win.exe` combines the background clipboard listener and a DPI-scaled, curved dark Win32 popup UI with built-in **image/GIF support**, **auto-paste**, **click-outside dismissal**, and an **Expand editor**.
 
-### Shortcuts
-| Shortcut | Action |
+### Shortcuts & Controls
+| Shortcut / Control | Action |
 | :--- | :--- |
 | **`Win + J`** | Open **Clipboard History** (or hide if already open) |
 | **`Win + Alt + J`** | Open **Pinned Snippets** |
-| **`Enter`** / **Double-click** | Copy selected item and hide window |
+| **`History` / `Pinned` / `Expand` tabs** | Switch view (`Ctrl + E` also opens Expand mode) |
+| **`Enter`** / **Double-click** | Copy selected text, image, GIF, or expansion and **auto-paste** |
 | **`Ctrl + P`** / **Pin button** | Pin or unpin the selected item |
-| **`Right-click`** / **`Delete`** | Delete the item immediately |
-| **`Esc`** | Hide window (keeps running in background) |
+| **`Right-click`** / **`Delete`** | Delete the selected item or expansion |
+| **`Esc`** or **Click outside** | Hide window without disturbing external clicks |
+
+### Expand Mode (`Key | Value`)
+Click **`Expand`** in the top bar of `proclip-win.exe`:
+- Enter a trigger key (e.g. `;gmail`) and replacement value (`example@gmail.com`) and click **`+ Add`** (or press `Enter`).
+- Double-click or press `Enter` on any expansion in the list to copy & auto-paste its value.
+- Right-click or press `Delete` to remove an expansion.
+
+### Disabling Windows Auto-Paste (Optional)
+Auto-paste is enabled by default on Windows. To copy without pasting `Ctrl+V`, create `%APPDATA%\proclip\config.toml` with:
+```toml
+auto_paste = false
+```
 
 ### Troubleshooting & Uninstall
 - **Logs:** Startup diagnostics and errors are written to `%LOCALAPPDATA%\proclip\proclip-win.log` (clipboard contents are never logged).

@@ -1,5 +1,6 @@
 pub mod config;
 pub mod error;
+pub mod imgutil;
 pub mod ipc;
 pub mod model;
 pub mod paste;

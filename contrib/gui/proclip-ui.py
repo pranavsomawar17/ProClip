@@ -214,12 +214,17 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.entries: list[dict] = []
         self.selected_entry: dict | None = None
         self.search_timeout_id: int | None = None
+        self.uses_layer_shell = Gtk4LayerShell.is_supported()
+        self._was_focused = False
+        self._handoff_done = False
+        self._close_on_blur = not self.uses_layer_shell
 
         # Configure Wayland LayerShell for instant overlay popup
-        Gtk4LayerShell.init_for_window(self)
-        Gtk4LayerShell.set_namespace(self, "proclip")
-        Gtk4LayerShell.set_layer(self, Gtk4LayerShell.Layer.OVERLAY)
-        Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.EXCLUSIVE)
+        if self.uses_layer_shell:
+            Gtk4LayerShell.init_for_window(self)
+            Gtk4LayerShell.set_namespace(self, "proclip")
+            Gtk4LayerShell.set_layer(self, Gtk4LayerShell.Layer.OVERLAY)
+            Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.EXCLUSIVE)
 
         self.set_default_size(860, 520)
         self.set_resizable(False)
@@ -336,6 +341,13 @@ class ProClipWindow(Gtk.ApplicationWindow):
         key_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         key_ctrl.connect("key-pressed", self.on_key_pressed)
         self.add_controller(key_ctrl)
+
+        # Close cleanly when clicking outside without disturbing the click
+        self.focus_ctrl = Gtk.EventControllerFocus()
+        self.focus_ctrl.connect("enter", self.on_window_focus_enter)
+        self.focus_ctrl.connect("leave", self.on_window_focus_leave)
+        self.add_controller(self.focus_ctrl)
+        self.connect("notify::is-active", self.on_active_changed)
 
         self.refresh_entries("")
         self.search_entry.grab_focus()
@@ -582,6 +594,56 @@ class ProClipWindow(Gtk.ApplicationWindow):
             cli_fallback(["delete", str(entry_id)])
         self.refresh_entries(self.search_entry.get_text(), preserve_index=preserve_index)
 
+    def on_window_focus_enter(self, _ctrl: Gtk.EventControllerFocus) -> None:
+        self._mark_focused()
+
+    def on_window_focus_leave(self, _ctrl: Gtk.EventControllerFocus) -> None:
+        if self._close_on_blur and self._was_focused:
+            GLib.idle_add(self._check_blur_close)
+
+    def on_active_changed(self, _win: Gtk.Window, _pspec) -> None:
+        if self.is_active():
+            self._mark_focused()
+        elif self._close_on_blur and self._was_focused:
+            GLib.idle_add(self._check_blur_close)
+
+    def _check_blur_close(self) -> bool:
+        if self._close_on_blur and self._was_focused:
+            if not self.is_active() and not self.focus_ctrl.contains_focus():
+                self.close_cleanly()
+        return False
+
+    def _mark_focused(self) -> None:
+        self._was_focused = True
+        if self.uses_layer_shell and not self._handoff_done:
+            self._handoff_done = True
+            # Keep EXCLUSIVE briefly so the compositor grants initial keyboard focus,
+            # then switch to ON_DEMAND so clicking elsewhere transfers focus naturally
+            # without eating or disturbing the pointer click.
+            GLib.timeout_add(60, self._handoff_to_on_demand)
+
+    def _handoff_to_on_demand(self) -> bool:
+        if self.uses_layer_shell:
+            Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.ON_DEMAND)
+        GLib.timeout_add(50, self._arm_close_on_blur)
+        return False
+
+    def _arm_close_on_blur(self) -> bool:
+        still_focused = self.is_active() or self.focus_ctrl.contains_focus()
+        if still_focused:
+            self._close_on_blur = True
+        elif self.uses_layer_shell:
+            # Compositor dropped focus on ON_DEMAND without user click; keep EXCLUSIVE
+            # instead of closing unexpectedly on startup.
+            Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.EXCLUSIVE)
+        return False
+
+    def close_cleanly(self) -> None:
+        cleanup_pid_file()
+        app = self.get_application()
+        if app is not None:
+            app.quit()
+
     def copy_and_close(self, entry_id: int) -> None:
         item = self.selected_entry
         if item and item.get("is_expansion"):
@@ -593,8 +655,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
             resp = ipc_call({"cmd": "copy", "id": entry_id, "paste": False})
             if resp.get("type") == "error":
                 cli_fallback(["copy", str(entry_id)])
-        cleanup_pid_file()
-        self.get_application().quit()
+        self.close_cleanly()
 
     def move_selection(self, delta: int) -> None:
         if not self.entries:
@@ -617,8 +678,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
         state: Gdk.ModifierType,
     ) -> bool:
         if keyval == Gdk.KEY_Escape:
-            cleanup_pid_file()
-            self.get_application().quit()
+            self.close_cleanly()
             return True
 
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):

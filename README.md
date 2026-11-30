@@ -28,8 +28,8 @@
 | ⚡ **IPC** | Sub-millisecond Unix socket IPC (Linux) — no cold-start overhead |
 | 🛡️ **Privacy** | Automatically filters private keys, password-manager payloads, and API secrets |
 | 🎯 **Auto-Paste** | Optional Ctrl+V simulation after copying (`wtype` / `ydotool` on Linux) |
-| 🎨 **GTK4 LayerShell UI** | Linux — snappy zero-fade popup with Hyprland `no_anim` rule |
-| 🪟 **Native Win32 GUI** | Windows — zero-dependency native GUI, no Electron/webview |
+| 🎨 **GTK4 LayerShell UI** | Linux — snappy zero-fade popup, click outside closes seamlessly |
+| 🪟 **Native Win32 GUI** | Windows — curved dark UI, DPI-scaled readable fonts, GIF/image preview, auto-paste & Expand view |
 | 🔄 **Universal** | Also works with Walker, Rofi, Wofi, or custom CLI scripts |
 
 ---
@@ -117,17 +117,21 @@ Binaries will be in `target\release\`.
 2. It stays running in the background after you press `Esc` or select an item.
 3. **Auto-start on login:** Press `Win + R` → type `shell:startup` → press Enter → place a shortcut to `proclip-win.exe` in that folder.
 
-#### Step 4 — Windows Keyboard Shortcuts
+#### Step 4 — Windows Keyboard Shortcuts & Features
 
-| Shortcut | Action |
+| Shortcut / Action | Effect |
 | :--- | :--- |
 | **`Win + J`** | Open **Clipboard History** (latest first) |
 | **`Win + Alt + J`** | Open **Pinned Snippets** |
-| **`Enter`** | Copy selected item and close |
-| **`Ctrl + P`** | Pin / Unpin selected item |
-| **`Right-click`** or **`Delete`** | Delete the item |
-| **`Esc`** | Hide the window |
-| **`↑` / `↓`** | Navigate items |
+| **Top tabs (`History` / `Pinned` / `Expand`)** | Switch between History, Pinned, and Text Expansion manager |
+| **`Enter`** or **Double-click** | Copy & **auto-paste** selected item (text, image, GIF, or expansion) |
+| **`Ctrl + P`** or **Pin button** | Pin / Unpin selected item |
+| **`Ctrl + E`** or **Expand button** | Open the **`Key | Value`** Text Expansion editor & quick-paste list |
+| **Right-click** or **`Delete`** | Delete the selected item or expansion |
+| **`Esc`** or **Click outside** | Close immediately without disturbing external clicks |
+
+- **Images & Animated GIFs:** Captured from clipboard (`PNG`, `GIF`, `CF_DIB`/`CF_DIBV5`, or single copied `.gif`/image file), previewed live (with GIF animation), and restored cleanly on paste.
+- **Text Expansions GUI:** Click **`Expand`**, enter a Key (`;gmail`) and Value (`example@gmail.com`), click **`+ Add`**, and select/double-click any entry to auto-paste it. You can also type `;` in the History search bar.
 
 #### Uninstalling on Windows
 

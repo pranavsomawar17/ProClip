@@ -46,9 +46,13 @@ impl Default for Config {
             ],
             db_path: None,
             blobs_dir: None,
-            auto_paste: false,
-            paste_backend: "wtype".to_string(),
-            paste_delay_ms: 50,
+            auto_paste: cfg!(windows),
+            paste_backend: if cfg!(windows) {
+                "win32".to_string()
+            } else {
+                "wtype".to_string()
+            },
+            paste_delay_ms: if cfg!(windows) { 80 } else { 50 },
         }
     }
 }
