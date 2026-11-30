@@ -20,7 +20,7 @@
 use crate::win32::*;
 use proclip_core::store::compute_hash;
 use proclip_core::{sensitive, Config, EntrySummary, ListFilter, Store};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::panic::catch_unwind;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
@@ -73,12 +73,23 @@ struct AppState {
     hwnd_pin_btn: HWND,
     bg_brush: HBRUSH,
     panel_brush: HBRUSH,
-    orig_search_proc: Option<WNDPROC>,
-    orig_list_proc: Option<WNDPROC>,
 }
 
 thread_local! {
     static STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
+    static ORIG_SEARCH_PROC: Cell<Option<WNDPROC>> = const { Cell::new(None) };
+    static ORIG_LIST_PROC: Cell<Option<WNDPROC>> = const { Cell::new(None) };
+}
+
+fn log_panic(where_str: &str, payload: Box<dyn std::any::Any + Send>) {
+    let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_string()
+    };
+    log_msg(&format!("PANIC caught in {where_str}: {msg}"));
 }
 
 // ── helpers to safely extract data without holding borrows across Win32 ─────
@@ -87,8 +98,8 @@ thread_local! {
 /// closure — just copy handles / scalars out.
 fn with_handles<R>(f: impl FnOnce(&AppState) -> R) -> Option<R> {
     STATE.with(|s| {
-        let guard = s.borrow();
-        guard.as_ref().map(|st| f(st))
+        let guard = s.try_borrow().ok()?;
+        guard.as_ref().map(f)
     })
 }
 
@@ -225,9 +236,13 @@ pub fn run() -> anyhow::Result<()> {
         let orig_list = SetWindowLongPtrW(hwnd_list, GWLP_WNDPROC, list_proc as isize);
         if orig_search == 0 {
             log_msg("WARNING: search subclass failed");
+        } else {
+            ORIG_SEARCH_PROC.with(|c| c.set(Some(std::mem::transmute(orig_search))));
         }
         if orig_list == 0 {
             log_msg("WARNING: list subclass failed");
+        } else {
+            ORIG_LIST_PROC.with(|c| c.set(Some(std::mem::transmute(orig_list))));
         }
 
         // ── initialise STATE ────────────────────────────────────────────
@@ -245,8 +260,6 @@ pub fn run() -> anyhow::Result<()> {
                 hwnd_pin_btn,
                 bg_brush,
                 panel_brush,
-                orig_search_proc: Some(std::mem::transmute(orig_search)),
-                orig_list_proc: Some(std::mem::transmute(orig_list)),
             });
         });
         log_msg("AppState initialised");
@@ -307,8 +320,8 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     match catch_unwind(|| wnd_proc_inner(hwnd, msg, wparam, lparam)) {
         Ok(r) => r,
-        Err(_) => {
-            log_msg("PANIC caught in wnd_proc");
+        Err(e) => {
+            log_panic("wnd_proc", e);
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
     }
@@ -379,8 +392,8 @@ unsafe extern "system" fn search_proc(
 ) -> LRESULT {
     match catch_unwind(|| search_proc_inner(hwnd, msg, wparam, lparam)) {
         Ok(r) => r,
-        Err(_) => {
-            log_msg("PANIC caught in search_proc");
+        Err(e) => {
+            log_panic("search_proc", e);
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
     }
@@ -395,11 +408,10 @@ unsafe fn search_proc_inner(
     if msg == WM_KEYDOWN && handle_shared_key(wparam as i32) {
         return 0;
     }
-    // Extract orig proc, then drop borrow, then call.
-    let orig = with_handles(|st| st.orig_search_proc);
+    let orig = ORIG_SEARCH_PROC.with(|c| c.get());
     match orig {
-        Some(Some(f)) => CallWindowProcW(f, hwnd, msg, wparam, lparam),
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        Some(f) => CallWindowProcW(f, hwnd, msg, wparam, lparam),
+        None => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
@@ -411,8 +423,8 @@ unsafe extern "system" fn list_proc(
 ) -> LRESULT {
     match catch_unwind(|| list_proc_inner(hwnd, msg, wparam, lparam)) {
         Ok(r) => r,
-        Err(_) => {
-            log_msg("PANIC caught in list_proc");
+        Err(e) => {
+            log_panic("list_proc", e);
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
     }
@@ -439,10 +451,10 @@ unsafe fn list_proc_inner(
         }
         return 0;
     }
-    let orig = with_handles(|st| st.orig_list_proc);
+    let orig = ORIG_LIST_PROC.with(|c| c.get());
     match orig {
-        Some(Some(f)) => CallWindowProcW(f, hwnd, msg, wparam, lparam),
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        Some(f) => CallWindowProcW(f, hwnd, msg, wparam, lparam),
+        None => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
@@ -597,9 +609,16 @@ unsafe fn get_search_text(hwnd_search: HWND) -> String {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// refresh_list — two-phase: query store, drop borrow, then populate listbox
+// refresh_list — three-phase: read search text, query store, populate listbox
 // ═══════════════════════════════════════════════════════════════════════════
 unsafe fn refresh_list(preserve_idx: i32) {
+    // Phase 0: read search query without holding any STATE borrow
+    // (GetWindowTextLengthW/GetWindowTextW send WM_GETTEXTLENGTH/WM_GETTEXT to search_proc).
+    let Some(hwnd_search) = with_handles(|st| st.hwnd_search) else {
+        return;
+    };
+    let query = get_search_text(hwnd_search);
+
     // Phase 1: borrow STATE to query the store and build display items.
     let phase1 = STATE.with(|s| {
         let mut guard = match s.try_borrow_mut() {
@@ -610,16 +629,7 @@ unsafe fn refresh_list(preserve_idx: i32) {
             }
         };
         let st = guard.as_mut()?;
-
-        let hwnd_search = st.hwnd_search;
         let hwnd_list = st.hwnd_list;
-
-        // get_search_text only calls Win32 on the EDIT control — it won't
-        // re-enter wnd_proc (the EDIT's own proc handles the read), so this
-        // is safe while we hold the mutable borrow.  But to be extra
-        // defensive, we could extract the handle and call outside.  Since
-        // GetWindowTextW on an EDIT never sends WM_COMMAND, this is fine.
-        let query = get_search_text(hwnd_search);
 
         let filter = ListFilter {
             pinned: if st.permanent_only { Some(true) } else { None },
@@ -686,10 +696,17 @@ unsafe fn move_selection(delta: i32) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// update_preview — read data from STATE, drop borrow, then update controls
+// update_preview — query selection, read data from STATE, then update controls
 // ═══════════════════════════════════════════════════════════════════════════
 unsafe fn update_preview() {
-    // Phase 1: gather everything we need.
+    let Some((hwnd_list, hwnd_preview, hwnd_pin_btn)) =
+        with_handles(|st| (st.hwnd_list, st.hwnd_preview, st.hwnd_pin_btn))
+    else {
+        return;
+    };
+    let idx = SendMessageW(hwnd_list, LB_GETCURSEL, 0, 0) as i32;
+
+    // Phase 1: gather everything we need (zero Win32 calls inside borrow).
     let data = STATE.with(|s| {
         let guard = match s.try_borrow() {
             Ok(g) => g,
@@ -699,13 +716,8 @@ unsafe fn update_preview() {
             }
         };
         let st = guard.as_ref()?;
-        let hwnd_list = st.hwnd_list;
-        let hwnd_preview = st.hwnd_preview;
-        let hwnd_pin_btn = st.hwnd_pin_btn;
-
-        let idx = SendMessageW(hwnd_list, LB_GETCURSEL, 0, 0) as i32;
         if idx < 0 || (idx as usize) >= st.entries.len() {
-            return Some((hwnd_preview, hwnd_pin_btn, String::new(), "Pin".to_string()));
+            return Some((String::new(), "Pin".to_string()));
         }
         let summary = &st.entries[idx as usize];
         let btn_lbl = if summary.is_pinned {
@@ -720,43 +732,51 @@ unsafe fn update_preview() {
             .and_then(|e| e.text_content)
             .unwrap_or_else(|| summary.preview.clone());
         let normalized = text.replace("\r\n", "\n").replace('\n', "\r\n");
-        Some((hwnd_preview, hwnd_pin_btn, normalized, btn_lbl))
+        Some((normalized, btn_lbl))
     });
     // Borrow DROPPED.
 
     // Phase 2: Win32 calls.
-    if let Some((hwnd_preview, hwnd_pin_btn, text, btn_lbl)) = data {
+    if let Some((text, btn_lbl)) = data {
         SetWindowTextW(hwnd_preview, to_wide(&text).as_ptr());
         SetWindowTextW(hwnd_pin_btn, to_wide(&btn_lbl).as_ptr());
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// toggle_pin_selected — mutate store, drop borrow, then refresh
+// toggle_pin_selected — query selection, mutate store, drop borrow, refresh
 // ═══════════════════════════════════════════════════════════════════════════
 unsafe fn toggle_pin_selected() {
-    let idx = STATE.with(|s| {
+    let Some(hwnd_list) = with_handles(|st| st.hwnd_list) else {
+        return;
+    };
+    let idx = SendMessageW(hwnd_list, LB_GETCURSEL, 0, 0) as i32;
+    if idx < 0 {
+        return;
+    }
+
+    let ok = STATE.with(|s| {
         let mut guard = match s.try_borrow_mut() {
             Ok(g) => g,
             Err(_) => {
                 log_msg("WARNING: STATE already borrowed in toggle_pin_selected");
-                return -1;
+                return false;
             }
         };
-        let Some(ref mut st) = *guard else { return -1 };
-        let idx = SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0) as i32;
-        if idx >= 0 && (idx as usize) < st.entries.len() {
+        let Some(ref mut st) = *guard else { return false };
+        if (idx as usize) < st.entries.len() {
             let entry = &st.entries[idx as usize];
             if entry.is_pinned {
                 let _ = st.store.unpin(entry.id);
             } else {
                 let _ = st.store.pin(entry.id);
             }
+            return true;
         }
-        idx
+        false
     });
     // Borrow DROPPED.
-    if idx >= 0 {
+    if ok {
         refresh_list(idx);
     }
 }
@@ -788,10 +808,18 @@ unsafe fn delete_at_index(idx: i32) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// copy_selected_and_hide — extract payload, drop borrow, then write & hide
+// copy_selected_and_hide — query selection, extract payload, drop borrow, hide
 // ═══════════════════════════════════════════════════════════════════════════
 unsafe fn copy_selected_and_hide() {
-    let payload: Option<(HWND, String, bool)> = STATE.with(|s| {
+    let Some((hwnd_list, hwnd_main)) = with_handles(|st| (st.hwnd_list, st.hwnd_main)) else {
+        return;
+    };
+    let idx = SendMessageW(hwnd_list, LB_GETCURSEL, 0, 0) as i32;
+    if idx < 0 {
+        return;
+    }
+
+    let payload: Option<(String, bool)> = STATE.with(|s| {
         let mut guard = match s.try_borrow_mut() {
             Ok(g) => g,
             Err(_) => {
@@ -800,8 +828,7 @@ unsafe fn copy_selected_and_hide() {
             }
         };
         let Some(ref mut st) = *guard else { return None };
-        let idx = SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0) as i32;
-        if idx < 0 || (idx as usize) >= st.entries.len() {
+        if (idx as usize) >= st.entries.len() {
             return None;
         }
         let id = st.entries[idx as usize].id;
@@ -809,13 +836,13 @@ unsafe fn copy_selected_and_hide() {
         let text = entry.text_content.unwrap_or(entry.preview);
         let auto_paste = st.store.config().auto_paste;
         st.last_restored = Some((entry.content_hash, Instant::now()));
-        Some((st.hwnd_main, text, auto_paste))
+        Some((text, auto_paste))
     });
     // Borrow DROPPED.
 
-    if let Some((hwnd, text, auto_paste)) = payload {
-        ShowWindow(hwnd, SW_HIDE);
-        write_clipboard_text(hwnd, &text);
+    if let Some((text, auto_paste)) = payload {
+        ShowWindow(hwnd_main, SW_HIDE);
+        write_clipboard_text(hwnd_main, &text);
         if auto_paste {
             std::thread::sleep(Duration::from_millis(50));
             send_ctrl_v();
