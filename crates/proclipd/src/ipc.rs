@@ -1,6 +1,7 @@
 use crate::wayland;
 use anyhow::{bail, Context, Result};
-use proclip_core::{IpcRequest, IpcResponse, ListFilter, Store};
+use proclip_core::store::compute_hash;
+use proclip_core::{paste, IpcRequest, IpcResponse, ListFilter, Store};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -174,10 +175,10 @@ fn dispatch_inner(req: IpcRequest, state: &DaemonState) -> Result<IpcResponse> {
                 entry: Box::new(entry),
             })
         }
-        IpcRequest::Copy { id } => {
-            let entry = {
+        IpcRequest::Copy { id, paste: want_paste } => {
+            let (entry, cfg) = {
                 let store = state.store.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-                store.get_entry(id)?
+                (store.get_entry(id)?, store.config().clone())
             };
             let bytes = if let Some(ref text) = entry.text_content {
                 text.as_bytes().to_vec()
@@ -190,6 +191,13 @@ fn dispatch_inner(req: IpcRequest, state: &DaemonState) -> Result<IpcResponse> {
 
             state.mark_restored(entry.content_hash.clone());
             restore_to_wayland(&entry.mime_type, &bytes)?;
+            if want_paste || cfg.auto_paste {
+                thread::spawn(move || {
+                    if let Err(err) = paste::trigger_auto_paste(&cfg) {
+                        warn!("auto-paste failed: {err}");
+                    }
+                });
+            }
             Ok(IpcResponse::Action {
                 action: "copied".to_string(),
                 id,
@@ -246,6 +254,59 @@ fn dispatch_inner(req: IpcRequest, state: &DaemonState) -> Result<IpcResponse> {
         IpcRequest::Ingest { mime_type, payload } => {
             wayland::ingest_via_state(state, mime_type, payload)?;
             Ok(IpcResponse::Ok)
+        }
+        IpcRequest::ExpandAdd {
+            trigger,
+            replacement,
+        } => {
+            let store = state.store.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let exp = store.add_expansion(&trigger, &replacement)?;
+            Ok(IpcResponse::Expansion {
+                expansion: Box::new(exp),
+            })
+        }
+        IpcRequest::ExpandList { only_enabled } => {
+            let store = state.store.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let expansions = store.list_expansions(only_enabled)?;
+            Ok(IpcResponse::Expansions { expansions })
+        }
+        IpcRequest::ExpandRemove { trigger } => {
+            let store = state.store.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            store.remove_expansion(&trigger)?;
+            Ok(IpcResponse::Ok)
+        }
+        IpcRequest::ExpandToggle { trigger, enabled } => {
+            let store = state.store.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let exp = store.set_expansion_enabled(&trigger, enabled)?;
+            Ok(IpcResponse::Expansion {
+                expansion: Box::new(exp),
+            })
+        }
+        IpcRequest::ExpandTrigger {
+            trigger,
+            paste: want_paste,
+        } => {
+            let (exp, cfg) = {
+                let store = state.store.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+                (store.get_expansion(&trigger)?, store.config().clone())
+            };
+            if !exp.enabled {
+                bail!("expansion '{}' is disabled", exp.trigger);
+            }
+            let mime = "text/plain;charset=utf-8";
+            let hash = compute_hash(mime, exp.replacement.as_bytes());
+            state.mark_restored(hash);
+            restore_to_wayland(mime, exp.replacement.as_bytes())?;
+            if want_paste || cfg.auto_paste {
+                thread::spawn(move || {
+                    if let Err(err) = paste::trigger_auto_paste(&cfg) {
+                        warn!("auto-paste failed: {err}");
+                    }
+                });
+            }
+            Ok(IpcResponse::Expansion {
+                expansion: Box::new(exp),
+            })
         }
     }
 }

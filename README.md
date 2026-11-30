@@ -35,11 +35,38 @@ Lightweight, high-performance, UI-independent clipboard engine for Linux / Wayla
 
 ---
 
-## Prerequisites (Fedora / Wayland)
+## Requirements
+
+### Core Engine & Daemon (Required)
+- **Rust & Cargo** (stable)
+- **Wayland compositor** (Hyprland, Sway, GNOME/KDE Wayland, etc.)
+- **`wl-clipboard`** (`wl-paste` and `wl-copy`)
+
+### Optional Enhancements
+- **GTK4 GUI (`proclip-ui`)**: `python3`, `python3-gobject` (PyGObject), `gtk4`, and `gtk4-layer-shell`
+- **Auto-Paste (`--paste`)**: `wtype` (recommended for Wayland) or `ydotool`
+- **Alternative Launchers**: `rofi`, `wofi`, or `walker` + `elephant`
+
+| Distro | Install Command |
+| :--- | :--- |
+| **Fedora** | `sudo dnf install rust cargo wl-clipboard wtype python3-gobject gtk4 gtk4-layer-shell` |
+| **Arch Linux** | `sudo pacman -S rust wl-clipboard wtype python-gobject gtk4 gtk4-layer-shell` |
+| **Ubuntu / Debian** | `sudo apt install cargo wl-clipboard wtype python3-gi gir1.2-gtk-4.0 libgtk4-layer-shell0` |
+
+---
+
+## Quick Install (One-Step Script)
 
 ```bash
-sudo dnf install rust cargo wl-clipboard
+git clone https://github.com/pranavsomawar17/ProClip.git
+cd ProClip
+chmod +x install.sh
+./install.sh
 ```
+
+`install.sh` runs tests, builds release binaries, installs `proclip`, `proclipd`, and `proclip-ui` (if GTK4 LayerShell is available) to `~/.local/bin/`, and enables `proclipd.service` as a `systemd` user service.
+
+For manual build & install, or full usage instructions (Normal/Pinned modes, `;` text expansions, auto-paste, CLI, and `config.toml`), see **[use.md](use.md)**.
 
 ---
 
@@ -198,7 +225,10 @@ Wayland Compositor (wl-clipboard)
 
 ---
 
-## Next Roadmap Steps
+## Implemented Roadmap
 
-- **Step 10**: Pluggable auto-paste backend (`PasteBackend` trait defined in `proclip-core`).
-- **Step 11**: System-wide deterministic text expansion (`expansions` table already in schema, e.g. `;email` → `user@example.com`).
+- **Steps 1–6**: Core SQLite WAL + FTS5 storage, deduplication, pinning, retention, sensitive filtering, Wayland daemon, and CLI.
+- **Steps 7–8**: Binary blob storage + 128×128 thumbnail cache for PNG, JPEG, WEBP, and animated GIFs.
+- **Step 9**: Unix domain socket IPC (`$XDG_RUNTIME_DIR/proclip.sock`) + `proclip-ui` GTK4 LayerShell frontend.
+- **Step 10**: Pluggable auto-paste backend (`wtype` / `ydotool` via `proclip copy <id> --paste` or `auto_paste = true` in `config.toml`).
+- **Step 11**: Deterministic text expansions (`proclip expand add ";email" "user@example.com"`, `proclip expand list`, `proclip expand trigger ";email"`, plus `;` lookup in `proclip-ui`).

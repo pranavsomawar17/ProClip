@@ -1,7 +1,8 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use proclip_core::{
-    ipc as core_ipc, Config, EntryKind, EntrySummary, IpcRequest, IpcResponse, ListFilter, Store,
+    ipc as core_ipc, paste, Config, EntryKind, EntrySummary, Expansion, IpcRequest, IpcResponse,
+    ListFilter, Store,
 };
 use std::fs;
 use std::io::Write;
@@ -85,12 +86,22 @@ enum Commands {
     /// Delete a specific entry by stable ID.
     Delete { id: i64 },
     /// Restore a stored entry back to the Wayland clipboard via wl-copy.
-    Copy { id: i64 },
+    Copy {
+        id: i64,
+        /// Also trigger configured auto-paste backend (e.g. wtype) after restoring.
+        #[arg(long)]
+        paste: bool,
+    },
     /// Clear temporary clipboard history (preserves pinned entries unless --all is passed).
     Clear {
         /// Also delete permanent pinned entries.
         #[arg(long)]
         all: bool,
+    },
+    /// Manage deterministic text expansion shortcuts (e.g. ;email -> user@example.com).
+    Expand {
+        #[command(subcommand)]
+        action: ExpandAction,
     },
     /// Pause or resume clipboard monitoring (private mode).
     Private {
@@ -106,6 +117,30 @@ enum PrivateAction {
     On,
     Off,
     Status,
+}
+
+#[derive(Debug, Subcommand)]
+enum ExpandAction {
+    /// Add or update a text expansion shortcut.
+    Add { trigger: String, replacement: String },
+    /// List configured text expansions.
+    List {
+        /// Include disabled expansions.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Remove a text expansion shortcut.
+    Remove { trigger: String },
+    /// Enable a text expansion shortcut.
+    Enable { trigger: String },
+    /// Disable a text expansion shortcut.
+    Disable { trigger: String },
+    /// Copy an expansion's replacement to clipboard (and optionally auto-paste).
+    Trigger {
+        trigger: String,
+        #[arg(long)]
+        paste: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -171,9 +206,39 @@ fn to_ipc_request(cmd: &Commands, format: OutputFormat) -> IpcRequest {
         Commands::Pin { id } => IpcRequest::Pin { id: *id },
         Commands::Unpin { id } => IpcRequest::Unpin { id: *id },
         Commands::Delete { id } => IpcRequest::Delete { id: *id },
-        Commands::Copy { id } => IpcRequest::Copy { id: *id },
+        Commands::Copy { id, paste } => IpcRequest::Copy {
+            id: *id,
+            paste: *paste,
+        },
         Commands::Clear { all } => IpcRequest::Clear {
             include_pinned: *all,
+        },
+        Commands::Expand { action } => match action {
+            ExpandAction::Add {
+                trigger,
+                replacement,
+            } => IpcRequest::ExpandAdd {
+                trigger: trigger.clone(),
+                replacement: replacement.clone(),
+            },
+            ExpandAction::List { all } => IpcRequest::ExpandList {
+                only_enabled: !*all,
+            },
+            ExpandAction::Remove { trigger } => IpcRequest::ExpandRemove {
+                trigger: trigger.clone(),
+            },
+            ExpandAction::Enable { trigger } => IpcRequest::ExpandToggle {
+                trigger: trigger.clone(),
+                enabled: true,
+            },
+            ExpandAction::Disable { trigger } => IpcRequest::ExpandToggle {
+                trigger: trigger.clone(),
+                enabled: false,
+            },
+            ExpandAction::Trigger { trigger, paste } => IpcRequest::ExpandTrigger {
+                trigger: trigger.clone(),
+                paste: *paste,
+            },
         },
         Commands::Private { action } => IpcRequest::Private {
             enabled: match action {
@@ -214,7 +279,14 @@ fn render_ipc_response(resp: IpcResponse, format: OutputFormat) -> Result<()> {
         } => print_cleared(removed, included_pinned, format),
         IpcResponse::Private { private_mode } => print_private(private_mode, format),
         IpcResponse::Stats { stats } => print_stats(&stats, format),
-        IpcResponse::Ok => Ok(()),
+        IpcResponse::Expansions { expansions } => print_expansions(&expansions, format),
+        IpcResponse::Expansion { expansion } => print_expansion(&expansion, format),
+        IpcResponse::Ok => {
+            if matches!(format, OutputFormat::Json) {
+                println!("{{\"ok\":true}}");
+            }
+            Ok(())
+        }
         IpcResponse::Error { message } => bail!("{message}"),
     }
 }
@@ -310,7 +382,7 @@ fn run_direct(store: &Store, command: Commands, format: OutputFormat) -> Result<
             store.delete(id)?;
             print_action("deleted", id, format)?;
         }
-        Commands::Copy { id } => {
+        Commands::Copy { id, paste: want_paste } => {
             let entry = store.get_entry(id)?;
             let bytes = if let Some(ref text) = entry.text_content {
                 text.as_bytes().to_vec()
@@ -321,12 +393,58 @@ fn run_direct(store: &Store, command: Commands, format: OutputFormat) -> Result<
                 bail!("entry {id} has neither text_content nor blob_path");
             };
             restore_to_wayland(&entry.mime_type, &bytes)?;
+            if want_paste || store.config().auto_paste {
+                paste::trigger_auto_paste(store.config())?;
+            }
             print_action("copied", id, format)?;
         }
         Commands::Clear { all } => {
             let removed = store.clear(all)?;
             print_cleared(removed, all, format)?;
         }
+        Commands::Expand { action } => match action {
+            ExpandAction::Add {
+                trigger,
+                replacement,
+            } => {
+                let exp = store.add_expansion(&trigger, &replacement)?;
+                print_expansion(&exp, format)?;
+            }
+            ExpandAction::List { all } => {
+                let list = store.list_expansions(!all)?;
+                print_expansions(&list, format)?;
+            }
+            ExpandAction::Remove { trigger } => {
+                store.remove_expansion(&trigger)?;
+                if matches!(format, OutputFormat::Json) {
+                    println!("{{\"ok\":true}}");
+                } else {
+                    println!("removed {trigger}");
+                }
+            }
+            ExpandAction::Enable { trigger } => {
+                let exp = store.set_expansion_enabled(&trigger, true)?;
+                print_expansion(&exp, format)?;
+            }
+            ExpandAction::Disable { trigger } => {
+                let exp = store.set_expansion_enabled(&trigger, false)?;
+                print_expansion(&exp, format)?;
+            }
+            ExpandAction::Trigger {
+                trigger,
+                paste: want_paste,
+            } => {
+                let exp = store.get_expansion(&trigger)?;
+                if !exp.enabled {
+                    bail!("expansion '{}' is disabled", exp.trigger);
+                }
+                restore_to_wayland("text/plain;charset=utf-8", exp.replacement.as_bytes())?;
+                if want_paste || store.config().auto_paste {
+                    paste::trigger_auto_paste(store.config())?;
+                }
+                print_expansion(&exp, format)?;
+            }
+        },
         Commands::Private { action } => match action {
             PrivateAction::On => {
                 store.set_private_mode(true)?;
@@ -430,6 +548,30 @@ fn print_stats(stats: &proclip_core::StoreStats, format: OutputFormat) -> Result
                 "Private mode:      {}",
                 if stats.private_mode { "on" } else { "off" }
             );
+        }
+    }
+    Ok(())
+}
+
+fn print_expansions(expansions: &[Expansion], format: OutputFormat) -> Result<()> {
+    match format {
+        OutputFormat::Json => println!("{}", serde_json::to_string(expansions)?),
+        OutputFormat::Plain => {
+            for e in expansions {
+                let state = if e.enabled { "*" } else { "-" };
+                println!("{}\t{}\t{}", e.trigger, state, e.replacement);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_expansion(exp: &Expansion, format: OutputFormat) -> Result<()> {
+    match format {
+        OutputFormat::Json => println!("{}", serde_json::to_string(exp)?),
+        OutputFormat::Plain => {
+            let state = if exp.enabled { "enabled" } else { "disabled" };
+            println!("{} ({state}) -> {}", exp.trigger, exp.replacement);
         }
     }
     Ok(())

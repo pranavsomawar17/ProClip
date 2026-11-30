@@ -1,6 +1,8 @@
 use crate::config::Config;
 use crate::error::{ProClipError, Result};
-use crate::model::{ClipboardEntry, EntryKind, EntrySummary, InsertOutcome, ListFilter, StoreStats};
+use crate::model::{
+    ClipboardEntry, EntryKind, EntrySummary, Expansion, InsertOutcome, ListFilter, StoreStats,
+};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use sha2::{Digest, Sha256};
@@ -600,6 +602,104 @@ impl Store {
             private_mode,
         })
     }
+
+    // -------------------------------------------------------------------------
+    // Deterministic text expansions (Step 11)
+    // -------------------------------------------------------------------------
+
+    pub fn add_expansion(&self, trigger: &str, replacement: &str) -> Result<Expansion> {
+        let trigger = trigger.trim();
+        if trigger.is_empty() {
+            return Err(ProClipError::InvalidInput(
+                "expansion trigger cannot be empty".to_string(),
+            ));
+        }
+        if replacement.is_empty() {
+            return Err(ProClipError::InvalidInput(
+                "expansion replacement cannot be empty".to_string(),
+            ));
+        }
+        let now = Utc::now().timestamp_millis();
+        self.conn.execute(
+            "INSERT INTO expansions (trigger, replacement, enabled, created_at, updated_at)
+             VALUES (?1, ?2, 1, ?3, ?3)
+             ON CONFLICT(trigger) DO UPDATE SET
+                 replacement = excluded.replacement,
+                 enabled = 1,
+                 updated_at = excluded.updated_at",
+            params![trigger, replacement, now],
+        )?;
+        self.get_expansion(trigger)
+    }
+
+    pub fn get_expansion(&self, trigger: &str) -> Result<Expansion> {
+        self.conn
+            .query_row(
+                "SELECT id, trigger, replacement, enabled, created_at, updated_at
+                 FROM expansions
+                 WHERE trigger = ?1",
+                params![trigger.trim()],
+                row_to_expansion,
+            )
+            .optional()?
+            .ok_or_else(|| ProClipError::InvalidInput(format!("expansion '{trigger}' not found")))
+    }
+
+    pub fn list_expansions(&self, only_enabled: bool) -> Result<Vec<Expansion>> {
+        let sql = if only_enabled {
+            "SELECT id, trigger, replacement, enabled, created_at, updated_at
+             FROM expansions WHERE enabled = 1 ORDER BY trigger ASC"
+        } else {
+            "SELECT id, trigger, replacement, enabled, created_at, updated_at
+             FROM expansions ORDER BY trigger ASC"
+        };
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        let rows = stmt.query_map([], row_to_expansion)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_expansion_enabled(&self, trigger: &str, enabled: bool) -> Result<Expansion> {
+        let now = Utc::now().timestamp_millis();
+        let changed = self.conn.execute(
+            "UPDATE expansions SET enabled = ?1, updated_at = ?2 WHERE trigger = ?3",
+            params![if enabled { 1 } else { 0 }, now, trigger.trim()],
+        )?;
+        if changed == 0 {
+            return Err(ProClipError::InvalidInput(format!(
+                "expansion '{trigger}' not found"
+            )));
+        }
+        self.get_expansion(trigger)
+    }
+
+    pub fn remove_expansion(&self, trigger: &str) -> Result<()> {
+        let changed = self.conn.execute(
+            "DELETE FROM expansions WHERE trigger = ?1",
+            params![trigger.trim()],
+        )?;
+        if changed == 0 {
+            return Err(ProClipError::InvalidInput(format!(
+                "expansion '{trigger}' not found"
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn row_to_expansion(row: &Row<'_>) -> rusqlite::Result<Expansion> {
+    let enabled: i64 = row.get(3)?;
+    Ok(Expansion {
+        id: row.get(0)?,
+        trigger: row.get(1)?,
+        replacement: row.get(2)?,
+        enabled: enabled != 0,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
 }
 
 pub fn compute_hash(mime_type: &str, bytes: &[u8]) -> String {
@@ -872,5 +972,28 @@ mod tests {
         assert!(!Path::new(thumb_path).exists());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn expansion_crud_lifecycle() {
+        let store = test_store(100);
+        let exp = store
+            .add_expansion(";email", "pranav@example.com")
+            .unwrap();
+        assert_eq!(exp.trigger, ";email");
+        assert_eq!(exp.replacement, "pranav@example.com");
+        assert!(exp.enabled);
+
+        let updated = store
+            .add_expansion(";email", "new@example.com")
+            .unwrap();
+        assert_eq!(updated.replacement, "new@example.com");
+
+        store.set_expansion_enabled(";email", false).unwrap();
+        assert!(store.list_expansions(true).unwrap().is_empty());
+        assert_eq!(store.list_expansions(false).unwrap().len(), 1);
+
+        store.remove_expansion(";email").unwrap();
+        assert!(store.list_expansions(false).unwrap().is_empty());
     }
 }

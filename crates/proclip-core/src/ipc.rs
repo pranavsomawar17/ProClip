@@ -1,9 +1,12 @@
 use crate::error::{ProClipError, Result};
-use crate::model::{ClipboardEntry, EntryKind, EntrySummary, StoreStats};
+use crate::model::{ClipboardEntry, EntryKind, EntrySummary, Expansion, StoreStats};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+#[cfg(unix)]
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +31,8 @@ pub enum IpcRequest {
     },
     Copy {
         id: i64,
+        #[serde(default)]
+        paste: bool,
     },
     Pin {
         id: i64,
@@ -51,6 +56,26 @@ pub enum IpcRequest {
         mime_type: Option<String>,
         payload: Option<Vec<u8>>,
     },
+    /// Deterministic text expansion commands (Step 11).
+    ExpandAdd {
+        trigger: String,
+        replacement: String,
+    },
+    ExpandList {
+        only_enabled: bool,
+    },
+    ExpandRemove {
+        trigger: String,
+    },
+    ExpandToggle {
+        trigger: String,
+        enabled: bool,
+    },
+    ExpandTrigger {
+        trigger: String,
+        #[serde(default)]
+        paste: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +84,8 @@ pub enum IpcResponse {
     Summaries { entries: Vec<EntrySummary> },
     FullEntries { entries: Vec<ClipboardEntry> },
     Entry { entry: Box<ClipboardEntry> },
+    Expansions { expansions: Vec<Expansion> },
+    Expansion { expansion: Box<Expansion> },
     Action { action: String, id: i64 },
     Cleared { removed: usize, included_pinned: bool },
     Private { private_mode: bool },
@@ -68,6 +95,7 @@ pub enum IpcResponse {
 }
 
 /// Send a single JSON-line IPC request to `proclipd` and read the response.
+#[cfg(unix)]
 pub fn send_request(socket_path: &Path, request: &IpcRequest) -> Result<IpcResponse> {
     let mut stream = UnixStream::connect(socket_path)
         .map_err(|e| ProClipError::Ipc(format!("connect {}: {e}", socket_path.display())))?;
@@ -87,4 +115,11 @@ pub fn send_request(socket_path: &Path, request: &IpcRequest) -> Result<IpcRespo
     }
     let resp: IpcResponse = serde_json::from_str(line.trim_end())?;
     Ok(resp)
+}
+
+#[cfg(not(unix))]
+pub fn send_request(_socket_path: &Path, _request: &IpcRequest) -> Result<IpcResponse> {
+    Err(ProClipError::Ipc(
+        "Unix domain socket IPC is only supported on Unix platforms".to_string(),
+    ))
 }

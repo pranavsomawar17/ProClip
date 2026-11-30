@@ -111,6 +111,28 @@ def cli_fallback(args: list[str]) -> str:
 
 
 def fetch_entries(query: str, permanent_only: bool) -> list[dict]:
+    results: list[dict] = []
+    if query.strip().startswith(";"):
+        exp_resp = ipc_call({"cmd": "expand_list", "only_enabled": True})
+        if exp_resp.get("type") == "expansions":
+            q_lower = query.strip().lower()
+            for exp in exp_resp.get("expansions", []):
+                if exp["trigger"].lower().startswith(q_lower):
+                    results.append(
+                        {
+                            "id": -1,
+                            "is_expansion": True,
+                            "trigger": exp["trigger"],
+                            "preview": f"{exp['trigger']}  →  {exp['replacement']}",
+                            "text_content": exp["replacement"],
+                            "mime_type": "text/plain;charset=utf-8",
+                            "byte_size": len(exp["replacement"].encode("utf-8")),
+                            "last_used_at": exp.get("updated_at", 0),
+                            "is_pinned": True,
+                            "kind": "text",
+                        }
+                    )
+
     pinned_filter = True if permanent_only else None
     if query.strip():
         req = {
@@ -133,7 +155,7 @@ def fetch_entries(query: str, permanent_only: bool) -> list[dict]:
 
     resp = ipc_call(req)
     if resp.get("type") == "full_entries":
-        return resp.get("entries", [])
+        return results + resp.get("entries", [])
 
     # Fallback to CLI
     cli_args = ["--format", "json"]
@@ -147,9 +169,9 @@ def fetch_entries(query: str, permanent_only: bool) -> list[dict]:
         cli_args += ["history", "--all", "--full", "--limit", "100"]
     out = cli_fallback(cli_args)
     try:
-        return json.loads(out) if out.strip() else []
+        return results + (json.loads(out) if out.strip() else [])
     except json.JSONDecodeError:
-        return []
+        return results
 
 
 def format_relative_time(ms: int) -> str:
@@ -561,9 +583,16 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.refresh_entries(self.search_entry.get_text(), preserve_index=preserve_index)
 
     def copy_and_close(self, entry_id: int) -> None:
-        resp = ipc_call({"cmd": "copy", "id": entry_id})
-        if resp.get("type") == "error":
-            cli_fallback(["copy", str(entry_id)])
+        item = self.selected_entry
+        if item and item.get("is_expansion"):
+            trig = item["trigger"]
+            resp = ipc_call({"cmd": "expand_trigger", "trigger": trig, "paste": False})
+            if resp.get("type") == "error":
+                cli_fallback(["expand", "trigger", trig])
+        else:
+            resp = ipc_call({"cmd": "copy", "id": entry_id, "paste": False})
+            if resp.get("type") == "error":
+                cli_fallback(["copy", str(entry_id)])
         cleanup_pid_file()
         self.get_application().quit()
 
