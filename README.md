@@ -103,34 +103,34 @@ systemctl --user enable --now proclipd.service
 
 ---
 
-### 🪟 Windows Installation
+### 🪟 Windows Installation (`proclip-win.exe`)
 
-On Windows, you can use ProClip via **WSL2 (Windows Subsystem for Linux)** for full Wayland GUI support, or build the **native Core CLI** via Cargo.
+ProClip includes a minimal, zero-dependency native Windows executable (`proclip-win.exe`) that runs silently in the background and binds **`Win + V`** (Clipboard History) and **`Win + Shift + V`** (Pinned Snippets).
 
-#### Method A: WSL2 with WSLg (Full Linux Experience on Windows)
-Windows 11 includes **WSLg** (built-in Wayland compositor). You get the full background monitoring, GUI, and shortcuts inside WSL:
-```bash
-# Inside Ubuntu/Debian on WSL2:
-sudo apt update && sudo apt install cargo wl-clipboard python3-gi gir1.2-gtk-4.0
-git clone https://github.com/pranavsomawar17/ProClip.git
-cd ProClip
-cargo build --release
-mkdir -p ~/.local/bin
-cp target/release/proclip target/release/proclipd ~/.local/bin/
+#### 1. Disable the Built-In Windows Clipboard Manager (Required for `Win + V`)
+Windows 10/11 reserves `Win + V` for its built-in clipboard history. To let ProClip use `Win + V`:
+1. Open **Windows Settings** (`Win + I`).
+2. Go to **System → Clipboard**.
+3. Turn **Clipboard history** **Off**.
+
+*(Optional — if Windows still intercepts `Win + V` after turning off Clipboard history, you can disable the Windows `Win+V` hotkey via PowerShell and sign out/in:)*
+```powershell
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v DisabledHotkeys /t REG_SZ /d "V" /f
 ```
 
-#### Method B: Native Windows (Core Engine & CLI)
-You can compile and use `proclip-core` and the `proclip` CLI on Windows using native Rust:
+#### 2. Download or Build `proclip-win.exe`
+- **From GitHub Actions:** Download the `proclip-windows-x86_64` artifact from the latest [CI run](https://github.com/pranavsomawar17/ProClip/actions) (`proclip-win.exe` + `proclip.exe`).
+- **Or build from source** (requires [Rust for Windows](https://www.rust-lang.org/tools/install)):
+  ```cmd
+  git clone https://github.com/pranavsomawar17/ProClip.git
+  cd ProClip
+  cargo build --release -p proclip-win -p proclip-cli
+  ```
 
-1. Install [Rust for Windows](https://www.rust-lang.org/tools/install) (MSVC toolchain).
-2. Clone and build the CLI and Core:
-   ```cmd
-   git clone https://github.com/pranavsomawar17/ProClip.git
-   cd ProClip
-   cargo test -p proclip-core
-   cargo build --release -p proclip-cli
-   ```
-3. The executable will be in `target\release\proclip.exe`. You can use it for standalone SQLite FTS5 clipboard history, search, and expansions directly on Windows.
+#### 3. Run & Auto-Start on Windows
+- Double-click `target\release\proclip-win.exe` to start it in the background.
+- **Auto-start on login:** Press `Win + R`, type `shell:startup`, press `Enter`, and place a shortcut to `proclip-win.exe` inside that folder.
+- **Controls:** `Win + V` (History), `Win + Shift + V` (Pinned), `Enter` (Copy), **Pin** button / `Ctrl + P` (Pin/Unpin), **Right-click** / `Delete` (Delete), `Esc` (Close).
 
 ---
 

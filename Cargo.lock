@@ -748,6 +748,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "proclip-win"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "proclip-core",
+]
+
+[[package]]
 name = "proclipd"
 version = "0.1.0"
 dependencies = [

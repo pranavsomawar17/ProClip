@@ -4,6 +4,7 @@ members = [
     "crates/proclip-core",
     "crates/proclipd",
     "crates/proclip-cli",
+    "crates/proclip-win",
 ]
 
 [workspace.package]

@@ -31,6 +31,19 @@ jobs:
       - name: Check proclip-cli
         run: cargo check -p proclip-cli --verbose
 
+      - name: Build Windows GUI & CLI (.exe)
+        if: matrix.os == 'windows-latest'
+        run: cargo build --release -p proclip-win -p proclip-cli --verbose
+
+      - name: Upload Windows binaries
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: proclip-windows-x86_64
+          path: |
+            target/release/proclip-win.exe
+            target/release/proclip.exe
+
   linux-full:
     name: Linux Full Workspace & Lint
     runs-on: ubuntu-latest

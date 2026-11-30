@@ -1,0 +1,14 @@
+[package]
+name = "proclip-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimal native Windows GUI + background clipboard listener for ProClip"
+
+[[bin]]
+name = "proclip-win"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+proclip-core.workspace = true
