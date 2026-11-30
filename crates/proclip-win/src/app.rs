@@ -124,7 +124,6 @@ struct UiHandles {
     hwnd_exp_status: HWND,
     font_ui: HFONT,
     font_bold: HFONT,
-    font_small: HFONT,
     brush_bg: HBRUSH,
     brush_panel: HBRUSH,
     brush_input: HBRUSH,
@@ -522,7 +521,7 @@ pub fn run() -> anyhow::Result<()> {
         apply_dark_scrollbar(hwnd_exp_list);
 
         let hwnd_exp_status = create_window_simple(
-            0, "STATIC", "Add ;trigger | value pairs and press Enter/double-click to paste",
+            0, "STATIC", "Add ;trigger | value (;keys auto-paste, others just copy)",
             WS_CHILD,
             sc(334),
             sc(24),
@@ -538,7 +537,7 @@ pub fn run() -> anyhow::Result<()> {
         let hwnd_footer = create_window_simple(
             0,
             "STATIC",
-            "Enter / DblClick: Auto-Paste  •  Ctrl+P: Pin  •  Right-click / Del: Delete  •  Esc / Click outside: Close",
+            "Enter / DblClick: Copy (;key auto-pastes)  •  Ctrl+P: Pin  •  Right-click / Del: Delete  •  Esc: Close",
             WS_CHILD | WS_VISIBLE,
             sc(22),
             win_h - sc(30),
@@ -551,14 +550,18 @@ pub fn run() -> anyhow::Result<()> {
         SendMessageW(hwnd_footer, WM_SETFONT, font_small as WPARAM, 1);
 
         // ── Subclasses ──────────────────────────────────────────────────
-        let set_sub = |target: HWND, proc_fn: WNDPROC, slot: &std::thread::LocalKey<Cell<Option<WNDPROC>>>| {
+        unsafe fn set_sub(
+            target: HWND,
+            proc_fn: WNDPROC,
+            slot: &'static std::thread::LocalKey<Cell<Option<WNDPROC>>>,
+        ) {
             let orig = SetWindowLongPtrW(target, GWLP_WNDPROC, proc_fn as isize);
             if orig != 0 {
-                slot.with(|c| c.set(Some(std::mem::transmute(orig))));
+                slot.with(|c| c.set(Some(std::mem::transmute::<isize, WNDPROC>(orig))));
             } else {
                 log_msg("WARNING: control subclass failed");
             }
-        };
+        }
         set_sub(hwnd_search, search_proc, &ORIG_SEARCH_PROC);
         set_sub(hwnd_list, list_proc, &ORIG_LIST_PROC);
         set_sub(hwnd_exp_list, exp_list_proc, &ORIG_EXP_LIST_PROC);
@@ -597,7 +600,6 @@ pub fn run() -> anyhow::Result<()> {
                 hwnd_exp_status,
                 font_ui,
                 font_bold,
-                font_small,
                 brush_bg,
                 brush_panel,
                 brush_input,
@@ -1558,7 +1560,7 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
     if mode == ViewMode::Expand {
         SetWindowTextW(
             ui.hwnd_footer,
-            to_wide("Enter / DblClick: Paste value  •  Right-click / Del: Remove  •  Esc / Click outside: Close").as_ptr(),
+            to_wide("Enter / DblClick: Copy (;key auto-pastes)  •  Right-click / Del: Remove  •  Esc / Click outside: Close").as_ptr(),
         );
         SetWindowTextW(ui.hwnd_exp_key, to_wide("").as_ptr());
         SetWindowTextW(ui.hwnd_exp_val, to_wide("").as_ptr());
@@ -1566,7 +1568,7 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
     } else {
         SetWindowTextW(
             ui.hwnd_footer,
-            to_wide("Enter / DblClick: Auto-Paste  •  Ctrl+P: Pin  •  Right-click / Del: Delete  •  Esc / Click outside: Close").as_ptr(),
+            to_wide("Enter / DblClick: Copy (;key auto-pastes)  •  Ctrl+P: Pin  •  Right-click / Del: Delete  •  Esc: Close").as_ptr(),
         );
         SetWindowTextW(ui.hwnd_search, to_wide("").as_ptr());
         refresh_list(0);
@@ -1713,7 +1715,11 @@ unsafe fn update_preview() {
         match st.rows[idx as usize].clone() {
             ListRow::Expansion(exp) => {
                 st.current_is_pinned = true;
-                let auto = if st.store.config().auto_paste { "Auto-Paste: On" } else { "Copy" };
+                let auto = if exp.trigger.trim_start().starts_with(';') || st.store.config().auto_paste {
+                    "Auto-Paste"
+                } else {
+                    "Copy"
+                };
                 Some(PreviewInfo::Text {
                     meta: format!("Expansion {}  •  {auto}", exp.trigger),
                     text: exp.replacement.replace("\r\n", "\n").replace('\n', "\r\n"),
@@ -1912,7 +1918,7 @@ unsafe fn add_expansion_from_inputs() {
         SetWindowTextW(ui.hwnd_exp_val, to_wide("").as_ptr());
         SetWindowTextW(
             ui.hwnd_exp_status,
-            to_wide(&format!("Saved '{key_t}' — select & Enter/DblClick to paste")).as_ptr(),
+            to_wide(&format!("Saved '{key_t}' — select & Enter/DblClick to use")).as_ptr(),
         );
         refresh_expand_list(0);
         SetFocus(ui.hwnd_exp_key);
@@ -1951,7 +1957,8 @@ unsafe fn trigger_selected_expansion_and_hide() {
         let st = guard.as_mut()?;
         let exp = st.expansions.get(idx as usize)?.clone();
         let text = exp.replacement;
-        let auto_paste = st.store.config().auto_paste;
+        // Auto-paste only when trigger starts with ';' (or auto_paste is globally enabled).
+        let auto_paste = exp.trigger.trim_start().starts_with(';') || st.store.config().auto_paste;
         let delay = st.store.config().paste_delay_ms;
         let prev = st.prev_foreground;
         let hash = compute_hash("text/plain;charset=utf-8", text.as_bytes());
@@ -2021,9 +2028,11 @@ unsafe fn copy_selected_and_hide() {
             ListRow::Expansion(exp) => {
                 let h = compute_hash("text/plain;charset=utf-8", exp.replacement.as_bytes());
                 st.last_restored_hashes.push((h, now));
+                // Auto-paste only when trigger starts with ';' (or global auto_paste is enabled).
+                let exp_paste = exp.trigger.trim_start().starts_with(';') || auto_paste;
                 Some(CopyPayload::Text {
                     text: exp.replacement,
-                    auto_paste,
+                    auto_paste: exp_paste,
                     delay_ms,
                     prev,
                 })

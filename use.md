@@ -208,7 +208,7 @@ journalctl --user -u proclipd.service -f     # Follow daemon logs
 | **`Win + J`** | Open **Clipboard History** (or hide if already open) |
 | **`Win + Alt + J`** | Open **Pinned Snippets** |
 | **`History` / `Pinned` / `Expand` tabs** | Switch view (`Ctrl + E` also opens Expand mode) |
-| **`Enter`** / **Double-click** | Copy selected text, image, GIF, or expansion and **auto-paste** |
+| **`Enter`** / **Double-click** | Copy selected text, image, or GIF (`;` keys like `;mail` also **auto-paste**) |
 | **`Ctrl + P`** / **Pin button** | Pin or unpin the selected item |
 | **`Right-click`** / **`Delete`** | Delete the selected item or expansion |
 | **`Esc`** or **Click outside** | Hide window without disturbing external clicks |
@@ -216,13 +216,13 @@ journalctl --user -u proclipd.service -f     # Follow daemon logs
 ### Expand Mode (`Key | Value`)
 Click **`Expand`** in the top bar of `proclip-win.exe`:
 - Enter a trigger key (e.g. `;gmail`) and replacement value (`example@gmail.com`) and click **`+ Add`** (or press `Enter`).
-- Double-click or press `Enter` on any expansion in the list to copy & auto-paste its value.
+- Double-click or press `Enter` on any `;`-prefixed expansion in the list to copy & **auto-paste** its value (`Ctrl+V`). Keys without a leading `;`, clipboard text, images, and GIFs copy to the clipboard without auto-pasting.
 - Right-click or press `Delete` to remove an expansion.
 
-### Disabling Windows Auto-Paste (Optional)
-Auto-paste is enabled by default on Windows. To copy without pasting `Ctrl+V`, create `%APPDATA%\proclip\config.toml` with:
+### Global Auto-Paste (Optional)
+By default on Windows, only `;`-prefixed expansions auto-paste while regular clips/images just copy. To auto-paste everything on Enter/double-click, create `%APPDATA%\proclip\config.toml` with:
 ```toml
-auto_paste = false
+auto_paste = true
 ```
 
 ### Troubleshooting & Uninstall

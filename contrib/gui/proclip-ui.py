@@ -648,9 +648,13 @@ class ProClipWindow(Gtk.ApplicationWindow):
         item = self.selected_entry
         if item and item.get("is_expansion"):
             trig = item["trigger"]
-            resp = ipc_call({"cmd": "expand_trigger", "trigger": trig, "paste": False})
+            want_paste = trig.strip().startswith(";")
+            resp = ipc_call({"cmd": "expand_trigger", "trigger": trig, "paste": want_paste})
             if resp.get("type") == "error":
-                cli_fallback(["expand", "trigger", trig])
+                args = ["expand", "trigger", trig]
+                if want_paste:
+                    args.append("--paste")
+                cli_fallback(args)
         else:
             resp = ipc_call({"cmd": "copy", "id": entry_id, "paste": False})
             if resp.get("type") == "error":

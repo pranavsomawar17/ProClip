@@ -124,14 +124,14 @@ Binaries will be in `target\release\`.
 | **`Win + J`** | Open **Clipboard History** (latest first) |
 | **`Win + Alt + J`** | Open **Pinned Snippets** |
 | **Top tabs (`History` / `Pinned` / `Expand`)** | Switch between History, Pinned, and Text Expansion manager |
-| **`Enter`** or **Double-click** | Copy & **auto-paste** selected item (text, image, GIF, or expansion) |
+| **`Enter`** or **Double-click** | Copy item to clipboard (`;` keys like `;mail` also **auto-paste** via `Ctrl+V`) |
 | **`Ctrl + P`** or **Pin button** | Pin / Unpin selected item |
 | **`Ctrl + E`** or **Expand button** | Open the **`Key | Value`** Text Expansion editor & quick-paste list |
 | **Right-click** or **`Delete`** | Delete the selected item or expansion |
 | **`Esc`** or **Click outside** | Close immediately without disturbing external clicks |
 
-- **Images & Animated GIFs:** Captured from clipboard (`PNG`, `GIF`, `CF_DIB`/`CF_DIBV5`, or single copied `.gif`/image file), previewed live (with GIF animation), and restored cleanly on paste.
-- **Text Expansions GUI:** Click **`Expand`**, enter a Key (`;gmail`) and Value (`example@gmail.com`), click **`+ Add`**, and select/double-click any entry to auto-paste it. You can also type `;` in the History search bar.
+- **Images & Animated GIFs:** Captured from clipboard (`PNG`, `GIF`, `CF_DIB`/`CF_DIBV5`, or single copied `.gif`/image file), previewed live (with GIF animation), and copied cleanly on Enter/double-click.
+- **Text Expansions GUI:** Click **`Expand`**, enter a Key (`;gmail`) and Value (`example@gmail.com`), click **`+ Add`**, and select/double-click any `;`-prefixed entry to auto-paste it directly. You can also type `;` in the History search bar.
 
 #### Uninstalling on Windows
 

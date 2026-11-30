@@ -46,7 +46,7 @@ impl Default for Config {
             ],
             db_path: None,
             blobs_dir: None,
-            auto_paste: cfg!(windows),
+            auto_paste: false,
             paste_backend: if cfg!(windows) {
                 "win32".to_string()
             } else {
