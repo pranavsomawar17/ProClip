@@ -10,7 +10,6 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "One clipboard engine. Any interface."
 
 [workspace.dependencies]
 anyhow = "1.0"
