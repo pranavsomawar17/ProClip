@@ -188,10 +188,30 @@ paste_delay_ms = 50
 
 ---
 
-## 8. Daemon Management (`systemd`)
+## 8. Daemon Management (`systemd` on Linux)
 
 ```bash
 systemctl --user status proclipd.service     # Check daemon status
 systemctl --user restart proclipd.service    # Restart after config changes
 journalctl --user -u proclipd.service -f     # Follow daemon logs
 ```
+
+---
+
+## 9. Windows Usage (`proclip-win.exe`)
+
+`proclip-win.exe` combines the background clipboard listener and the native Win32 popup UI into a single executable.
+
+### Shortcuts
+| Shortcut | Action |
+| :--- | :--- |
+| **`Win + J`** | Open **Clipboard History** (or hide if already open) |
+| **`Win + Alt + J`** | Open **Pinned Snippets** |
+| **`Enter`** / **Double-click** | Copy selected item and hide window |
+| **`Ctrl + P`** / **Pin button** | Pin or unpin the selected item |
+| **`Right-click`** / **`Delete`** | Delete the item immediately |
+| **`Esc`** | Hide window (keeps running in background) |
+
+### Troubleshooting & Uninstall
+- **Logs:** Startup diagnostics and errors are written to `%LOCALAPPDATA%\proclip\proclip-win.log` (clipboard contents are never logged).
+- **Uninstall:** Run `uninstall.bat` to stop ProClip, remove the startup shortcut, delete binaries, and optionally wipe stored history.

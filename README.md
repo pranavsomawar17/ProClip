@@ -2,15 +2,15 @@
 
 <p align="center">
   <strong>One clipboard engine. Any interface.</strong><br>
-  A lightweight, high-performance, UI-independent clipboard manager built in Rust for Linux, Wayland, and cross-platform workflows.
+  A lightweight, high-performance clipboard manager built in Rust — works on Linux (Wayland), Windows, and macOS.
 </p>
 
 <p align="center">
   <a href="#-key-features">Key Features</a> •
-  <a href="#%EF%B8%8F-gui-overview-proclip-ui">GUI Overview</a> •
-  <a href="#-installation-guide-all-platforms">Installation Guide</a> •
+  <a href="#-installation-guide">Installation Guide</a> •
+  <a href="#%EF%B8%8F-gui-overview">GUI Overview</a> •
   <a href="#-quick-start-hyprland--ml4w">Quick Start</a> •
-  <a href="#-text-expansions-proclip-expand">Text Expansions</a> •
+  <a href="#-text-expansions">Text Expansions</a> •
   <a href="#%EF%B8%8F-cli-reference">CLI Reference</a> •
   <a href="#%EF%B8%8F-architecture">Architecture</a>
 </p>
@@ -19,73 +19,48 @@
 
 ## 🌟 Key Features
 
-- **🚀 Ultra-Fast SQLite WAL & FTS5**: Full-text instant search with prefix matching, BM25 ranking, and substring fallback.
-- **📌 Permanent Pinned Snippets**: Mark essential clips as permanent (`SUPER + SHIFT + V`). Pinned clips never expire during retention cleanups.
-- **⌨️ Deterministic Text Expansion**: Instant snippet expansion shortcuts (`;email` → `user@example.com`, `;gh` → `github.com/...`).
-- **🖼️ Images & Animated GIFs**: First-class support for PNG, JPEG, WEBP, and animated GIFs with automatic 128×128 thumbnail generation.
-- **⚡ Sub-Millisecond Unix Socket IPC**: Daemon (`proclipd`) serves queries over local sockets without cold-start overhead.
-- **🛡️ Sensitive Content Filtering**: Automatically filters out private keys, password-manager hints (`x-kde-passwordManagerHint`), and API secrets.
-- **🎯 Pluggable Auto-Paste Backend**: Supports Wayland virtual keyboard simulation (`wtype` / `ydotool`) with `--paste`.
-- **🎨 Custom GTK4 LayerShell UI (`proclip-ui`)**: Snappy, zero-fade popup menu with instant copy on `Enter` and right-click delete.
-- **🔄 Universal Integration**: Works with `proclip-ui`, Walker, Rofi, Wofi, or custom CLI scripts.
+| Feature | Details |
+| :--- | :--- |
+| 🚀 **SQLite WAL + FTS5** | Instant full-text search with prefix matching, BM25 ranking, and substring fallback |
+| 📌 **Pinned Snippets** | Mark essential clips as permanent — they never expire during retention cleanups |
+| ⌨️ **Text Expansions** | Instant snippet shortcuts (`;email` → `user@example.com`) |
+| 🖼️ **Images & GIFs** | First-class PNG, JPEG, WEBP, animated GIF support with 128×128 thumbnails |
+| ⚡ **IPC** | Sub-millisecond Unix socket IPC (Linux) — no cold-start overhead |
+| 🛡️ **Privacy** | Automatically filters private keys, password-manager payloads, and API secrets |
+| 🎯 **Auto-Paste** | Optional Ctrl+V simulation after copying (`wtype` / `ydotool` on Linux) |
+| 🎨 **GTK4 LayerShell UI** | Linux — snappy zero-fade popup with Hyprland `no_anim` rule |
+| 🪟 **Native Win32 GUI** | Windows — zero-dependency native GUI, no Electron/webview |
+| 🔄 **Universal** | Also works with Walker, Rofi, Wofi, or custom CLI scripts |
 
 ---
 
-## 🖥️ GUI Overview (`proclip-ui`)
-
-ProClip provides a dedicated, lightweight GTK4 LayerShell GUI that opens instantly with zero animation delay:
-
-| Shortcut | View | Description |
-| :--- | :--- | :--- |
-| **`SUPER + V`** | **Clipboard History** | Full clipboard history, sorted **latest first**. |
-| **`SUPER + SHIFT + V`** | **Pinned Snippets** | Displays only user-pinned permanent items. |
-| **`SUPER + V` / `Esc`** | **Toggle Close** | Closes the overlay immediately. |
-
-### GUI Controls
-- **`Enter`**: Copy the highlighted item to your clipboard and close immediately.
-- **`↑` / `↓`**: Navigate items without losing search focus.
-- **Click Pin Icon** or **`Ctrl + P`**: Pin/unpin the selected item directly from the preview pane.
-- **Right-Click** or **`Delete`**: Immediately delete the item (and cleans up any image/thumbnail files).
-- **Type `;` in Search**: Quick-lookup your text expansion triggers (e.g. `;email`).
-
----
-
-## 💻 Installation Guide (All Platforms)
-
-ProClip is designed with a modular architecture:
-- **`proclip-core` & `proclip` CLI**: Portable Rust library and CLI working on **Linux, macOS, and Windows**.
-- **`proclipd` daemon & `proclip-ui`**: Tailored for **Wayland / Linux** compositors (Hyprland, Sway, GNOME Wayland).
-
----
+## 📦 Installation Guide
 
 ### 🐧 Linux (Fedora, Arch, Ubuntu, Debian)
 
-#### Option 1: Automatic One-Step Installer (Recommended)
+#### Option 1: One-Step Installer (Recommended)
+
 ```bash
 git clone https://github.com/pranavsomawar17/ProClip.git
 cd ProClip
 chmod +x install.sh
 ./install.sh
 ```
-`install.sh` builds optimized release binaries, installs them to `~/.local/bin/`, sets up `proclip-ui`, and enables the `systemd` user service.
 
-#### Option 2: Manual Package Installation
+The installer builds optimized release binaries, installs them to `~/.local/bin/`, sets up `proclip-ui`, and enables the `systemd` user service.
+
+#### Option 2: Manual Installation
 
 **1. Install system prerequisites:**
-- **Fedora**:
-  ```bash
-  sudo dnf install rust cargo wl-clipboard wtype python3-gobject gtk4 gtk4-layer-shell
-  ```
-- **Arch Linux**:
-  ```bash
-  sudo pacman -S rust wl-clipboard wtype python-gobject gtk4 gtk4-layer-shell
-  ```
-- **Ubuntu / Debian**:
-  ```bash
-  sudo apt install cargo wl-clipboard wtype python3-gi gir1.2-gtk-4.0 libgtk4-layer-shell0
-  ```
 
-**2. Build and install binaries:**
+| Distro | Command |
+| :--- | :--- |
+| **Fedora** | `sudo dnf install rust cargo wl-clipboard wtype python3-gobject gtk4 gtk4-layer-shell` |
+| **Arch** | `sudo pacman -S rust wl-clipboard wtype python-gobject gtk4 gtk4-layer-shell` |
+| **Ubuntu/Debian** | `sudo apt install cargo wl-clipboard wtype python3-gi gir1.2-gtk-4.0 libgtk4-layer-shell0` |
+
+**2. Build and install:**
+
 ```bash
 cargo build --release
 mkdir -p ~/.local/bin
@@ -93,7 +68,8 @@ cp target/release/proclip target/release/proclipd ~/.local/bin/
 install -m 755 contrib/gui/proclip-ui.py ~/.local/bin/proclip-ui
 ```
 
-**3. Enable background service:**
+**3. Enable the background service:**
+
 ```bash
 mkdir -p ~/.config/systemd/user
 cp contrib/proclipd.service ~/.config/systemd/user/
@@ -103,88 +79,154 @@ systemctl --user enable --now proclipd.service
 
 ---
 
-### 🪟 Windows Installation (`proclip-win.exe`)
+### 🪟 Windows
 
-ProClip includes a minimal, zero-dependency native Windows executable (`proclip-win.exe`) that runs in the background and binds **`Win + ` `** (Clipboard History) and **`Win + Shift + ` `** (Pinned Snippets) — avoiding conflicts with Windows' built-in `Win + V`.
+ProClip includes a **minimal, zero-dependency native Win32 GUI** (`proclip-win.exe`) that runs in the background.
 
-#### 1. Download or Build `proclip-win.exe`
-- **From GitHub Actions:** Download the `proclip-windows-x86_64` artifact from the latest [CI run](https://github.com/pranavsomawar17/ProClip/actions) (`proclip-win.exe` for GUI + `proclip.exe` for terminal CLI).
-- **Or build from source** (requires [Rust for Windows](https://www.rust-lang.org/tools/install)):
-  ```cmd
-  git clone https://github.com/pranavsomawar17/ProClip.git
-  cd ProClip
-  cargo build --release -p proclip-win -p proclip-cli
-  ```
+#### Step 1 — Disable Windows Built-in Clipboard History
 
-#### 2. Run & Auto-Start on Windows
-- Double-click **`proclip-win.exe`** — it opens the GUI immediately and stays running in the background after you press `Esc` or `Enter`. *(Note: `proclip.exe` is the terminal CLI tool; run it from PowerShell or Windows Terminal.)*
-- **Auto-start on login:** Press `Win + R`, type `shell:startup`, press `Enter`, and place a shortcut to `proclip-win.exe` inside that folder.
-- **Controls:**
-  - **`Win + ` `**: Open Clipboard History (latest first)
-  - **`Win + Shift + ` `**: Open Pinned Snippets
-  - **`Enter`**: Copy selected item and close
-  - **Pin button** or **`Ctrl + P`**: Pin / Unpin item
-  - **Right-click** or **`Delete`**: Delete item
-  - **`Esc`**: Hide window
+> [!IMPORTANT]
+> Windows has a built-in clipboard manager bound to `Win + V`. To avoid
+> conflicts, disable it before using ProClip:
+>
+> 1. Open **Settings → System → Clipboard**
+> 2. Toggle **Clipboard history** to **Off**
+>
+> This frees up system resources and prevents duplicate history. ProClip
+> completely replaces the built-in clipboard manager with better search,
+> pinning, and text expansions.
 
-*(Optional: If you also want to disable Windows' built-in `Win + V` clipboard history, go to **Windows Settings → System → Clipboard → Clipboard history → Off**.)*
+#### Step 2 — Get `proclip-win.exe`
+
+**Option A — Download from CI** (easiest):
+1. Go to [**GitHub Actions → latest CI run**](https://github.com/pranavsomawar17/ProClip/actions)
+2. Download the `proclip-windows-x86_64` artifact
+3. Extract — you get `proclip-win.exe` (GUI) and `proclip.exe` (CLI)
+
+**Option B — Build from source** (requires [Rust](https://www.rust-lang.org/tools/install)):
+```cmd
+git clone https://github.com/pranavsomawar17/ProClip.git
+cd ProClip
+cargo build --release -p proclip-win -p proclip-cli
+```
+Binaries will be in `target\release\`.
+
+#### Step 3 — Run & Auto-Start
+
+1. **Double-click `proclip-win.exe`** — the GUI opens immediately.
+2. It stays running in the background after you press `Esc` or select an item.
+3. **Auto-start on login:** Press `Win + R` → type `shell:startup` → press Enter → place a shortcut to `proclip-win.exe` in that folder.
+
+#### Step 4 — Windows Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| **`Win + J`** | Open **Clipboard History** (latest first) |
+| **`Win + Alt + J`** | Open **Pinned Snippets** |
+| **`Enter`** | Copy selected item and close |
+| **`Ctrl + P`** | Pin / Unpin selected item |
+| **`Right-click`** or **`Delete`** | Delete the item |
+| **`Esc`** | Hide the window |
+| **`↑` / `↓`** | Navigate items |
+
+#### Uninstalling on Windows
+
+Run `uninstall.bat` from the ProClip folder. It will:
+- Stop any running ProClip processes
+- Remove auto-start shortcuts
+- Optionally delete all ProClip data (history, config)
+
+#### Diagnostic Log
+
+If ProClip fails to start, check the log at:
+```
+%LOCALAPPDATA%\proclip\proclip-win.log
+```
 
 ---
 
-### 🍏 macOS Installation
+### 🍏 macOS
 
-1. Install prerequisites via [Homebrew](https://brew.sh):
-   ```bash
-   brew install rust
-   ```
-2. Build the Core & CLI:
+1. Install [Rust](https://www.rust-lang.org/tools/install) (via Homebrew: `brew install rust`)
+2. Build:
    ```bash
    git clone https://github.com/pranavsomawar17/ProClip.git
    cd ProClip
    cargo test -p proclip-core
    cargo build --release -p proclip-cli
    ```
-3. Binary located at `target/release/proclip`.
+3. Binary at `target/release/proclip`.
+
+> [!NOTE]
+> macOS currently supports the **CLI only**. A native GUI is planned for a future release.
+
+---
+
+## 🖥️ GUI Overview
+
+### Linux (`proclip-ui` — GTK4 LayerShell)
+
+| Shortcut | View |
+| :--- | :--- |
+| **`SUPER + V`** | Clipboard History |
+| **`SUPER + SHIFT + V`** | Pinned Snippets |
+| **`Esc`** | Close |
+
+### Windows (`proclip-win.exe` — Native Win32)
+
+| Shortcut | View |
+| :--- | :--- |
+| **`Win + J`** | Clipboard History |
+| **`Win + Alt + J`** | Pinned Snippets |
+| **`Esc`** | Close |
+
+### GUI Controls (Both Platforms)
+
+- **`Enter`** — Copy the highlighted item and close
+- **`↑` / `↓`** — Navigate items
+- **Pin Icon** / **`Ctrl + P`** — Pin or unpin the selected item
+- **Right-click** / **`Delete`** — Delete the item immediately
+- **Type `;` in search** — Quick-lookup text expansion triggers
 
 ---
 
 ## ⚡ Quick Start (Hyprland / ML4W)
 
-In your `~/.config/hypr/conf/keybindings/default.lua` (or `hyprland.conf`):
+Add these keybindings to `~/.config/hypr/conf/keybindings/default.lua` (or `hyprland.conf`):
 
 ```lua
--- Open temporary clipboard history (SUPER + V)
+-- Open clipboard history (SUPER + V)
 hl.bind(mainMod .. " + V", hl.dsp.exec_cmd("proclip-ui"), { description = "Clipboard history" })
 
--- Open permanent pinned snippets (SUPER + SHIFT + V)
+-- Open pinned snippets (SUPER + SHIFT + V)
 hl.bind(mainMod .. " + SHIFT + V", hl.dsp.exec_cmd("proclip-ui --permanent"), { description = "Pinned snippets" })
 ```
 
-To ensure instantaneous pop-in with zero fade in Hyprland, add this layer rule:
+For zero-fade pop-in:
 ```lua
 hl.layer_rule({ match = { namespace = "proclip" }, no_anim = true })
 ```
 
 ---
 
-## 📝 Text Expansions (`proclip expand`)
+## 📝 Text Expansions
 
-Configure reusable snippets and trigger them instantly:
+Configure reusable snippets triggered by short prefixes:
 
 ```bash
-# Add or update expansions
+# Add expansions
 proclip expand add ";email" "pranav@example.com"
 proclip expand add ";gh" "https://github.com/pranavsomawar17"
 proclip expand add ";sig" "Best regards,\nPranav"
 
-# List all configured expansions
+# List all
 proclip expand list
 
-# Trigger an expansion (copies to clipboard, optionally auto-pastes)
+# Trigger (copies to clipboard, optionally auto-pastes)
 proclip expand trigger ";email"
 proclip expand trigger ";email" --paste
 
-# Remove or toggle expansions
+# Manage
 proclip expand disable ";email"
 proclip expand enable ";email"
 proclip expand remove ";email"
@@ -194,37 +236,37 @@ proclip expand remove ";email"
 
 ## 🛠️ CLI Reference
 
-ProClip CLI auto-connects to the daemon's Unix socket for sub-millisecond execution, falling back to direct database access if needed.
-
 ```bash
 # History & Search
-proclip history                         # List latest history items
-proclip history --all                   # Include pinned items
-proclip history --kind image            # Filter by type: text, html, image, gif
-proclip search "query"                  # Full-text search (FTS5)
-proclip search "query" --permanent      # Search only pinned items
-proclip show <id>                       # Print full text content by ID
+proclip history                         # Latest items
+proclip history --all                   # Include pinned
+proclip history --kind image            # Filter: text, html, image, gif
+proclip search "query"                  # Full-text FTS5 search
+proclip search "query" --permanent      # Search pinned only
+proclip show <id>                       # Print full content by ID
 
 # Management
-proclip pin <id>                        # Pin item (never expires)
-proclip unpin <id>                      # Unpin item
-proclip copy <id>                       # Copy item to clipboard
-proclip copy <id> --paste               # Copy and simulate paste (wtype)
-proclip delete <id>                     # Delete item and cleanup blob/thumb files
-proclip clear                           # Clear unpinned items (preserves pinned)
+proclip pin <id>                        # Pin (never expires)
+proclip unpin <id>                      # Unpin
+proclip copy <id>                       # Copy to clipboard
+proclip copy <id> --paste               # Copy + simulate paste
+proclip delete <id>                     # Delete + cleanup blobs
+proclip clear                           # Clear unpinned
 proclip clear --all                     # Wipe everything
 
-# Privacy & Monitoring
-proclip private on                      # Pause clipboard capture
-proclip private off                     # Resume clipboard capture
-proclip status                          # View database count, size & daemon status
+# Privacy
+proclip private on                      # Pause capture
+proclip private off                     # Resume capture
+proclip status                          # DB count, size, daemon status
 ```
 
 ---
 
-## ⚙️ Configuration (`~/.config/proclip/config.toml`)
+## ⚙️ Configuration
 
-Optional configuration file. ProClip runs out-of-the-box with built-in defaults:
+**Linux:** `~/.config/proclip/config.toml` &nbsp;|&nbsp; **Windows:** `%APPDATA%\proclip\config.toml`
+
+ProClip works out-of-the-box with built-in defaults. Optional overrides:
 
 ```toml
 # History retention
@@ -234,13 +276,13 @@ max_age_days = 30                       # 0 = unlimited
 preview_chars = 120
 
 # Privacy & Security
-ignore_sensitive = true                 # Set false to store tokens/API keys
+ignore_sensitive = true                 # false → store tokens/API keys
 excluded_apps = ["org.keepassxc.KeePassXC", "Bitwarden", "1Password"]
 
-# Auto-Paste (Step 10)
+# Auto-Paste
 auto_paste = false                      # Simulate Ctrl+V on selection
 paste_backend = "wtype"                 # "wtype", "ydotool", or "none"
-paste_delay_ms = 50                     # Delay in ms before pasting
+paste_delay_ms = 50
 ```
 
 ---
@@ -253,8 +295,8 @@ paste_delay_ms = 50                     # Delay in ms before pasting
            wl-copy /   │                         │ wl-paste --watch
            auto-paste  │                         ▼
                ┌──────────────┐           ┌──────────────┐
-               │  proclip-ui  │           │   proclipd   │──► Suppresses echo loops
-               │(GTK4 / Rofi) │           │ (Daemon)     │──► MIME inspection & secret filter
+               │  proclip-ui  │           │   proclipd   │──► Echo suppression
+               │(GTK4 / Rofi) │           │  (Daemon)    │──► MIME + secret filter
                └──────┬───────┘           └──────┬───────┘
                       │                          │
                       │ Unix Socket ($XDG_RUN)   │ SQLite WAL & Blobs
@@ -266,16 +308,40 @@ paste_delay_ms = 50                     # Delay in ms before pasting
                │  - Deterministic text expansions        │
                │  - Pluggable PasteBackend trait         │
                └─────────────────────────────────────────┘
+                                  ▲
+                      ┌───────────┴───────────┐
+                      │     proclip-win       │
+                      │  (Windows Win32 GUI)  │
+                      │  Clipboard listener + │
+                      │  hotkey-driven popup  │
+                      └───────────────────────┘
 ```
+
+---
+
+## 📋 Requirements Summary
+
+| Component | Linux | Windows | macOS |
+| :--- | :--- | :--- | :--- |
+| **Rust** | ✅ Required | ✅ Required (to build from source) | ✅ Required |
+| **proclip-core** | ✅ | ✅ | ✅ |
+| **proclip CLI** | ✅ | ✅ | ✅ |
+| **proclipd daemon** | ✅ | ❌ (proclip-win handles it) | ❌ |
+| **proclip-ui (GTK4)** | ✅ | ❌ (proclip-win replaces it) | ❌ |
+| **proclip-win.exe** | ❌ | ✅ | ❌ |
+| **wl-clipboard** | ✅ | ❌ | ❌ |
+| **wtype** | Optional (for auto-paste) | ❌ | ❌ |
 
 ---
 
 ## 📄 Documentation
 
-- Check out **[use.md](use.md)** for an in-depth operational walkthrough and workflow tips.
+- **[use.md](use.md)** — In-depth operational walkthrough and workflow tips
 
 ---
 
 ## 📜 License
 
 Distributed under the [MIT License](LICENSE).
+
+Made with ❤️ by [Pranav Somawar](https://github.com/pranavsomawar17)
