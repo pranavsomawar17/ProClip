@@ -9,6 +9,6 @@ description = "Minimal native Windows GUI + background clipboard listener for Pr
 name = "proclip-win"
 path = "src/main.rs"
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 anyhow.workspace = true
 proclip-core.workspace = true
