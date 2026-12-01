@@ -185,26 +185,20 @@ def format_relative_time(ms: int) -> str:
     return f"{diff // 86400}d ago"
 
 
-def load_ml4w_colors() -> dict[str, str]:
-    colors = {
-        "surface": "#1f1f28",
-        "on_surface": "#dcd7ba",
-        "primary": "#7e9cd8",
-        "on_primary": "#1f1f28",
-        "surface_container": "#2a2a37",
-    }
+def load_border_color() -> str:
+    """Read only the accent border color from ML4W/Walker system colors."""
+    border = "#7e9cd8"
     css_path = os.path.expanduser("~/.config/walker/colors.css")
     if os.path.exists(css_path):
         try:
             with open(css_path, "r", encoding="utf-8") as f:
                 content = f.read()
-            for key in list(colors.keys()):
-                m = re.search(rf"@define-color\s+{key}\s+([^;]+);", content)
-                if m:
-                    colors[key] = m.group(1).strip()
+            m = re.search(r"@define-color\s+primary\s+([^;]+);", content)
+            if m:
+                border = m.group(1).strip()
         except OSError:
             pass
-    return colors
+    return border
 
 
 class ProClipWindow(Gtk.ApplicationWindow):
@@ -420,36 +414,47 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.switch_mode("pinned" if permanent_only else "history")
 
     def apply_css(self) -> None:
-        c = load_ml4w_colors()
+        border_color = load_border_color()
+        # Keep system colors limited to the outer border only; keep all inner UI
+        # colors consistent with the classic ProClip dark palette.
+        surface = "#1f1f28"
+        on_surface = "#dcd7ba"
+        surface_container = "#2a2a37"
+        inner_accent = "#7e9cd8"
+        on_inner_accent = "#1f1f28"
+
         css = f"""
         window {{
             background: transparent;
         }}
         .proclip-root {{
-            background-color: {c['surface']};
-            color: {c['on_surface']};
-            border: 2px solid {c['primary']};
+            background-color: {surface};
+            color: {on_surface};
+            border: 2px solid {border_color};
             border-radius: 16px;
             padding: 16px;
         }}
         .tab-button {{
-            background-color: {c['surface_container']};
-            color: {c['on_surface']};
+            background-color: {surface_container};
+            color: {on_surface};
             font-weight: bold;
             padding: 7px 14px;
             border-radius: 10px;
+            border: 1px solid transparent;
         }}
         .tab-button:hover {{
-            background-color: alpha({c['primary']}, 0.22);
+            background-color: #343446;
+            color: {on_surface};
         }}
         .tab-button.active {{
-            background-color: {c['primary']};
-            color: {c['on_primary']};
+            background-color: #3a3d52;
+            color: {on_surface};
+            border: 1px solid #565b73;
         }}
         .search-input {{
-            background-color: {c['surface_container']};
-            color: {c['on_surface']};
-            border: 1px solid alpha({c['primary']}, 0.5);
+            background-color: {surface_container};
+            color: {on_surface};
+            border: 1px solid alpha({inner_accent}, 0.5);
             border-radius: 10px;
             padding: 6px 10px;
         }}
@@ -463,21 +468,21 @@ class ProClipWindow(Gtk.ApplicationWindow):
             border-radius: 10px;
             padding: 8px 10px;
             margin-bottom: 4px;
-            color: {c['on_surface']};
+            color: {on_surface};
         }}
         .entry-list row:hover {{
-            background-color: alpha({c['primary']}, 0.18);
+            background-color: alpha({inner_accent}, 0.18);
         }}
         .entry-list row:selected {{
-            background-color: {c['primary']};
-            color: {c['on_primary']};
+            background-color: {inner_accent};
+            color: {on_inner_accent};
         }}
         .entry-subtext {{
             font-size: 11px;
             opacity: 0.7;
         }}
         .preview-pane {{
-            background-color: {c['surface_container']};
+            background-color: {surface_container};
             border-radius: 12px;
             padding: 12px;
         }}
@@ -488,19 +493,19 @@ class ProClipWindow(Gtk.ApplicationWindow):
         .pin-button {{
             padding: 6px 10px;
             border-radius: 8px;
-            background-color: alpha({c['primary']}, 0.18);
-            color: {c['on_surface']};
+            background-color: alpha({inner_accent}, 0.18);
+            color: {on_surface};
         }}
         .pin-button:hover {{
-            background-color: alpha({c['primary']}, 0.35);
+            background-color: alpha({inner_accent}, 0.35);
         }}
         .pin-button.pinned {{
-            background-color: {c['primary']};
-            color: {c['on_primary']};
+            background-color: {inner_accent};
+            color: {on_inner_accent};
         }}
         .preview-text {{
             background: transparent;
-            color: {c['on_surface']};
+            color: {on_surface};
             font-family: monospace;
             font-size: 13px;
         }}

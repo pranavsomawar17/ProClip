@@ -26,17 +26,14 @@ This guide explains where ProClip stores every file on Linux, how to customize t
 All visual layout, fonts, colors, and shortcuts live in **`contrib/gui/proclip-ui.py`**.
 
 ### Colors & Theme Sync
-By default, `load_ml4w_colors()` reads `@define-color` tokens (`surface`, `on_surface`, `primary`, `on_primary`, `surface_container`) from `~/.config/walker/colors.css`.
+By default, `load_border_color()` reads `@define-color primary` from `~/.config/walker/colors.css` and applies system theming **only to the outer border**, keeping everything inside on the classic ProClip dark palette.
 
-To set your own standalone colors, edit `load_ml4w_colors()` in `contrib/gui/proclip-ui.py`:
+To change the classic inner colors, edit the hex variables inside `apply_css()` in `contrib/gui/proclip-ui.py`:
 ```python
-colors = {
-    "surface": "#1f1f28",           # Main background
-    "on_surface": "#dcd7ba",        # Text color
-    "primary": "#7e9cd8",           # Highlight / active tab / border
-    "on_primary": "#1f1f28",        # Text on active highlight
-    "surface_container": "#2a2a37", # Cards / input boxes
-}
+surface = "#1f1f28"           # Main inner background
+on_surface = "#dcd7ba"        # Text color
+surface_container = "#2a2a37" # Cards / input boxes
+inner_accent = "#7e9cd8"      # Selection highlight & Pin badge
 ```
 
 ### Window Dimensions & CSS
