@@ -439,22 +439,26 @@ class ProClipWindow(Gtk.ApplicationWindow):
         }}
 
         /* === Mode Tabs (History / Pinned / Expand) === */
-        .tab-button {{
-            background-color: {surface_container};
+        button.tab-button {{
+            background-image: none;
+            box-shadow: none;
+            background-color: #36394d;
             color: {on_surface};
             font-weight: bold;
             padding: 7px 14px;
             border-radius: 10px;
-            border: 1px solid #353746;
+            border: 1px solid #4c506b;
         }}
-        .tab-button:hover {{
-            background-color: #323242;
+        button.tab-button:hover {{
+            background-color: #41455c;
             color: {on_surface};
         }}
-        .tab-button.active {{
-            background-color: #16161e;
+        button.tab-button.active {{
+            background-image: none;
+            box-shadow: none;
+            background-color: #101017;
             color: {on_surface};
-            border: 1px solid #0e0e14;
+            border: 2px solid #06060a;
         }}
 
         /* === Search & Text Inputs === */
