@@ -191,7 +191,8 @@ fn dispatch_inner(req: IpcRequest, state: &DaemonState) -> Result<IpcResponse> {
 
             state.mark_restored(entry.content_hash.clone());
             restore_to_wayland(&entry.mime_type, &bytes)?;
-            if want_paste || cfg.auto_paste {
+            // Normal history & pinned entries only copy; auto-paste is reserved for explicit --paste or Expand.
+            if want_paste {
                 thread::spawn(move || {
                     if let Err(err) = paste::trigger_auto_paste(&cfg) {
                         warn!("auto-paste failed: {err}");

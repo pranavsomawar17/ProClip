@@ -339,6 +339,14 @@ extern "system" {
     pub fn DispatchMessageW(lpMsg: *const MSG) -> LRESULT;
     pub fn PostQuitMessage(nExitCode: i32);
     pub fn ShowWindow(hWnd: HWND, nCmdShow: i32) -> BOOL;
+    pub fn MoveWindow(
+        hWnd: HWND,
+        X: i32,
+        Y: i32,
+        nWidth: i32,
+        nHeight: i32,
+        bRepaint: BOOL,
+    ) -> BOOL;
     pub fn SetWindowPos(
         hWnd: HWND,
         hWndInsertAfter: HWND,

@@ -211,8 +211,11 @@ class ProClipWindow(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application, permanent_only: bool):
         super().__init__(application=app, title="ProClip")
         self.permanent_only = permanent_only
+        self.view_mode = "pinned" if permanent_only else "history"
         self.entries: list[dict] = []
+        self.expansions: list[dict] = []
         self.selected_entry: dict | None = None
+        self.selected_expansion: dict | None = None
         self.search_timeout_id: int | None = None
         self.uses_layer_shell = Gtk4LayerShell.is_supported()
         self._was_focused = False
@@ -235,31 +238,50 @@ class ProClipWindow(Gtk.ApplicationWindow):
         root.add_css_class("proclip-root")
         self.set_child(root)
 
-        # Header + Search row
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        # Header: Mode Tabs + Search / Expand status
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         root.append(header)
 
-        mode_badge = Gtk.Label(
-            label="📌 Pinned Snippets" if permanent_only else "📋 Clipboard History"
-        )
-        mode_badge.add_css_class("mode-badge")
-        header.append(mode_badge)
+        self.btn_history = Gtk.Button(label="📋 History")
+        self.btn_history.add_css_class("tab-button")
+        self.btn_history.connect("clicked", lambda _b: self.switch_mode("history"))
+        header.append(self.btn_history)
+
+        self.btn_pinned = Gtk.Button(label="📌 Pinned")
+        self.btn_pinned.add_css_class("tab-button")
+        self.btn_pinned.connect("clicked", lambda _b: self.switch_mode("pinned"))
+        header.append(self.btn_pinned)
+
+        self.btn_expand = Gtk.Button(label="⌨️ Expand")
+        self.btn_expand.add_css_class("tab-button")
+        self.btn_expand.connect("clicked", lambda _b: self.switch_mode("expand"))
+        header.append(self.btn_expand)
 
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_hexpand(True)
-        self.search_entry.set_placeholder_text(
-            "Search pinned snippets... (Enter = Copy, Right-click = Delete, Ctrl+P = Pin)"
-            if permanent_only
-            else "Search clipboard... (Enter = Copy, Right-click = Delete, Ctrl+P = Pin)"
-        )
         self.search_entry.add_css_class("search-input")
         self.search_entry.connect("search-changed", self.on_search_changed)
         header.append(self.search_entry)
 
+        self.exp_status_label = Gtk.Label(
+            label="Add ;trigger | value pairs (Enter / DblClick auto-pastes)"
+        )
+        self.exp_status_label.set_xalign(0.0)
+        self.exp_status_label.set_hexpand(True)
+        self.exp_status_label.add_css_class("preview-meta")
+        self.exp_status_label.set_visible(False)
+        header.append(self.exp_status_label)
+
+        # Body stack: "main" (History/Pinned split) vs "expand" (Key|Value editor + list)
+        self.body_stack = Gtk.Stack()
+        self.body_stack.set_vexpand(True)
+        self.body_stack.set_hexpand(True)
+        root.append(self.body_stack)
+
         # Main split: List (left) + Preview (right)
         paned = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         paned.set_vexpand(True)
-        root.append(paned)
+        self.body_stack.add_named(paned, "main")
 
         # Left: scrollable list
         list_scroll = Gtk.ScrolledWindow()
@@ -329,12 +351,58 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.preview_image.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.preview_stack.add_named(self.preview_image, "image")
 
+        # Expand mode page: Key | Value + Add button + scrollable list
+        expand_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        expand_page.set_vexpand(True)
+        expand_page.set_hexpand(True)
+        self.body_stack.add_named(expand_page, "expand")
+
+        exp_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        exp_top.add_css_class("preview-pane")
+        expand_page.append(exp_top)
+
+        self.exp_key_entry = Gtk.Entry()
+        self.exp_key_entry.set_placeholder_text("Key (e.g. ;gmail)")
+        self.exp_key_entry.set_size_request(210, -1)
+        self.exp_key_entry.add_css_class("search-input")
+        self.exp_key_entry.connect("activate", self.on_exp_key_activate)
+        exp_top.append(self.exp_key_entry)
+
+        pipe_lbl = Gtk.Label(label="|")
+        pipe_lbl.add_css_class("preview-meta")
+        exp_top.append(pipe_lbl)
+
+        self.exp_val_entry = Gtk.Entry()
+        self.exp_val_entry.set_placeholder_text("Value (e.g. example@gmail.com)")
+        self.exp_val_entry.set_hexpand(True)
+        self.exp_val_entry.add_css_class("search-input")
+        self.exp_val_entry.connect("activate", lambda _e: self.add_expansion())
+        exp_top.append(self.exp_val_entry)
+
+        exp_add_btn = Gtk.Button(label="+ Add")
+        exp_add_btn.add_css_class("tab-button")
+        exp_add_btn.add_css_class("active")
+        exp_add_btn.connect("clicked", lambda _b: self.add_expansion())
+        exp_top.append(exp_add_btn)
+
+        exp_scroll = Gtk.ScrolledWindow()
+        exp_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        exp_scroll.set_vexpand(True)
+        exp_scroll.add_css_class("preview-pane")
+        expand_page.append(exp_scroll)
+
+        self.exp_listbox = Gtk.ListBox()
+        self.exp_listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.exp_listbox.set_activate_on_single_click(False)
+        self.exp_listbox.add_css_class("entry-list")
+        self.exp_listbox.connect("row-selected", self.on_exp_row_selected)
+        self.exp_listbox.connect("row-activated", self.on_exp_row_activated)
+        exp_scroll.set_child(self.exp_listbox)
+
         # Footer hint
-        hint = Gtk.Label(
-            label="Enter: Copy & Close   •   ↑/↓: Navigate   •   Pin icon / Ctrl+P: Pin   •   Right-click / Del: Delete   •   Esc: Close"
-        )
-        hint.add_css_class("footer-hint")
-        root.append(hint)
+        self.footer_hint = Gtk.Label()
+        self.footer_hint.add_css_class("footer-hint")
+        root.append(self.footer_hint)
 
         # Global key controller (CAPTURE phase so Enter / Up / Down work even in SearchEntry)
         key_ctrl = Gtk.EventControllerKey()
@@ -349,8 +417,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.add_controller(self.focus_ctrl)
         self.connect("notify::is-active", self.on_active_changed)
 
-        self.refresh_entries("")
-        self.search_entry.grab_focus()
+        self.switch_mode("pinned" if permanent_only else "history")
 
     def apply_css(self) -> None:
         c = load_ml4w_colors()
@@ -365,12 +432,19 @@ class ProClipWindow(Gtk.ApplicationWindow):
             border-radius: 16px;
             padding: 16px;
         }}
-        .mode-badge {{
+        .tab-button {{
             background-color: {c['surface_container']};
-            color: {c['primary']};
+            color: {c['on_surface']};
             font-weight: bold;
-            padding: 8px 12px;
+            padding: 7px 14px;
             border-radius: 10px;
+        }}
+        .tab-button:hover {{
+            background-color: alpha({c['primary']}, 0.22);
+        }}
+        .tab-button.active {{
+            background-color: {c['primary']};
+            color: {c['on_primary']};
         }}
         .search-input {{
             background-color: {c['surface_container']};
@@ -625,9 +699,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
     def _handoff_to_on_demand(self) -> bool:
         if self.uses_layer_shell:
             Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.ON_DEMAND)
-        # Wait 150ms so any asynchronous compositor focus reaction to ON_DEMAND settles
-        # before arming close-on-blur.
-        GLib.timeout_add(150, self._arm_close_on_blur)
+        GLib.timeout_add(50, self._arm_close_on_blur)
         return False
 
     def _arm_close_on_blur(self) -> bool:
@@ -646,21 +718,153 @@ class ProClipWindow(Gtk.ApplicationWindow):
         if app is not None:
             app.quit()
 
+    def switch_mode(self, mode: str) -> None:
+        self.view_mode = mode
+        self.permanent_only = mode == "pinned"
+
+        for btn, key in (
+            (self.btn_history, "history"),
+            (self.btn_pinned, "pinned"),
+            (self.btn_expand, "expand"),
+        ):
+            if mode == key:
+                btn.add_css_class("active")
+            else:
+                btn.remove_css_class("active")
+
+        if mode == "expand":
+            self.search_entry.set_visible(False)
+            self.exp_status_label.set_visible(True)
+            self.body_stack.set_visible_child_name("expand")
+            self.footer_hint.set_text(
+                "Enter / DblClick: Auto-Paste value   •   Right-click / Del: Remove   •   Ctrl+E: Expand   •   Esc: Close"
+            )
+            self.refresh_expansions()
+            self.exp_key_entry.grab_focus()
+        else:
+            self.exp_status_label.set_visible(False)
+            self.search_entry.set_visible(True)
+            self.search_entry.set_placeholder_text(
+                "Search pinned snippets... (Enter = Copy, Right-click = Delete, Ctrl+P = Pin)"
+                if self.permanent_only
+                else "Search clipboard... (Enter = Copy, Right-click = Delete, Ctrl+P = Pin)"
+            )
+            self.body_stack.set_visible_child_name("main")
+            self.footer_hint.set_text(
+                "Enter: Copy & Close (;key auto-pastes)   •   ↑/↓: Navigate   •   Ctrl+P: Pin   •   Ctrl+E: Expand   •   Esc: Close"
+            )
+            self.refresh_entries(self.search_entry.get_text())
+            self.search_entry.grab_focus()
+
+    def refresh_expansions(self, preserve_index: int = 0) -> None:
+        resp = ipc_call({"cmd": "expand_list", "only_enabled": False})
+        if resp.get("type") == "expansions":
+            self.expansions = resp.get("expansions", [])
+        else:
+            out = cli_fallback(["--format", "json", "expand", "list", "--all"])
+            try:
+                self.expansions = json.loads(out) if out.strip() else []
+            except json.JSONDecodeError:
+                self.expansions = []
+
+        while True:
+            row = self.exp_listbox.get_row_at_index(0)
+            if row is None:
+                break
+            self.exp_listbox.remove(row)
+
+        for idx, exp in enumerate(self.expansions):
+            row = Gtk.ListBoxRow()
+            row.exp_data = exp  # type: ignore[attr-defined]
+            rep = exp.get("replacement", "").replace("\r", " ").replace("\n", " ")
+            lbl = Gtk.Label(label=f"{exp.get('trigger', '')}   |   {rep}")
+            lbl.set_xalign(0.0)
+            lbl.set_ellipsize(3)
+            row.set_child(lbl)
+
+            rc = Gtk.GestureClick()
+            rc.set_button(3)
+            rc.connect("pressed", self.on_exp_right_click, exp, idx)
+            row.add_controller(rc)
+            self.exp_listbox.append(row)
+
+        if self.expansions:
+            target = min(max(0, preserve_index), len(self.expansions) - 1)
+            row = self.exp_listbox.get_row_at_index(target)
+            if row is not None:
+                self.exp_listbox.select_row(row)
+        else:
+            self.selected_expansion = None
+
+    def on_exp_key_activate(self, _entry: Gtk.Entry) -> None:
+        if not self.exp_val_entry.get_text().strip():
+            self.exp_val_entry.grab_focus()
+        else:
+            self.add_expansion()
+
+    def add_expansion(self) -> None:
+        key = self.exp_key_entry.get_text().strip()
+        val = self.exp_val_entry.get_text()
+        if not key:
+            self.exp_status_label.set_text("Please enter a Key (e.g. ;gmail)")
+            self.exp_key_entry.grab_focus()
+            return
+        if not val.strip():
+            self.exp_status_label.set_text("Please enter a Value")
+            self.exp_val_entry.grab_focus()
+            return
+
+        resp = ipc_call({"cmd": "expand_add", "trigger": key, "replacement": val})
+        if resp.get("type") == "error":
+            cli_fallback(["expand", "add", key, val])
+
+        self.exp_key_entry.set_text("")
+        self.exp_val_entry.set_text("")
+        self.exp_status_label.set_text(f"Saved '{key}' — Enter / Double-click to auto-paste")
+        self.refresh_expansions(0)
+        self.exp_key_entry.grab_focus()
+
+    def delete_expansion(self, trigger: str, preserve_index: int) -> None:
+        resp = ipc_call({"cmd": "expand_remove", "trigger": trigger})
+        if resp.get("type") == "error":
+            cli_fallback(["expand", "remove", trigger])
+        self.exp_status_label.set_text(f"Removed '{trigger}'")
+        self.refresh_expansions(preserve_index)
+
+    def trigger_expansion_and_close(self, trigger: str) -> None:
+        resp = ipc_call({"cmd": "expand_trigger", "trigger": trigger, "paste": True})
+        if resp.get("type") == "error":
+            cli_fallback(["expand", "trigger", trigger, "--paste"])
+        self.close_cleanly()
+
+    def on_exp_row_selected(self, _lb: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
+        self.selected_expansion = getattr(row, "exp_data", None) if row else None
+
+    def on_exp_row_activated(self, _lb: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
+        exp = getattr(row, "exp_data", None)
+        if exp:
+            self.trigger_expansion_and_close(exp["trigger"])
+
+    def on_exp_right_click(
+        self,
+        gesture: Gtk.GestureClick,
+        _n_press: int,
+        _x: float,
+        _y: float,
+        exp: dict,
+        idx: int,
+    ) -> None:
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self.delete_expansion(exp["trigger"], idx)
+
     def copy_and_close(self, entry_id: int) -> None:
         item = self.selected_entry
         if item and item.get("is_expansion"):
-            trig = item["trigger"]
-            want_paste = trig.strip().startswith(";")
-            resp = ipc_call({"cmd": "expand_trigger", "trigger": trig, "paste": want_paste})
-            if resp.get("type") == "error":
-                args = ["expand", "trigger", trig]
-                if want_paste:
-                    args.append("--paste")
-                cli_fallback(args)
-        else:
-            resp = ipc_call({"cmd": "copy", "id": entry_id, "paste": False})
-            if resp.get("type") == "error":
-                cli_fallback(["copy", str(entry_id)])
+            self.trigger_expansion_and_close(item["trigger"])
+            return
+        resp = ipc_call({"cmd": "copy", "id": entry_id, "paste": False})
+        if resp.get("type") == "error":
+            cli_fallback(["copy", str(entry_id)])
         self.close_cleanly()
 
     def move_selection(self, delta: int) -> None:
@@ -687,6 +891,37 @@ class ProClipWindow(Gtk.ApplicationWindow):
             self.close_cleanly()
             return True
 
+        ctrl_held = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        if ctrl_held and keyval in (Gdk.KEY_e, Gdk.KEY_E):
+            self.switch_mode("expand")
+            return True
+
+        if self.view_mode == "expand":
+            focus_w = self.get_focus()
+            in_inputs = focus_w in (
+                self.exp_key_entry,
+                self.exp_val_entry,
+                self.exp_key_entry.get_first_child(),
+                self.exp_val_entry.get_first_child(),
+            )
+            if keyval == Gdk.KEY_Down:
+                self._move_listbox(self.exp_listbox, len(self.expansions), 1)
+                return True
+            if keyval == Gdk.KEY_Up:
+                self._move_listbox(self.exp_listbox, len(self.expansions), -1)
+                return True
+            if keyval == Gdk.KEY_Delete and not in_inputs:
+                if self.selected_expansion:
+                    row = self.exp_listbox.get_selected_row()
+                    idx = row.get_index() if row else 0
+                    self.delete_expansion(self.selected_expansion["trigger"], idx)
+                return True
+            if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not in_inputs:
+                if self.selected_expansion:
+                    self.trigger_expansion_and_close(self.selected_expansion["trigger"])
+                return True
+            return False
+
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             if self.selected_entry:
                 self.copy_and_close(self.selected_entry["id"])
@@ -707,12 +942,22 @@ class ProClipWindow(Gtk.ApplicationWindow):
                 self.delete_entry(self.selected_entry["id"], idx)
             return True
 
-        ctrl_held = bool(state & Gdk.ModifierType.CONTROL_MASK)
         if ctrl_held and keyval in (Gdk.KEY_p, Gdk.KEY_P):
             self.toggle_pin_selected()
             return True
 
         return False
+
+    def _move_listbox(self, listbox: Gtk.ListBox, total: int, delta: int) -> None:
+        if total <= 0:
+            return
+        row = listbox.get_selected_row()
+        cur = row.get_index() if row else 0
+        nxt = max(0, min(total - 1, cur + delta))
+        target_row = listbox.get_row_at_index(nxt)
+        if target_row is not None:
+            listbox.select_row(target_row)
+            target_row.grab_focus()
 
 
 def main() -> int:

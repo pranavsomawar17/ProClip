@@ -6,14 +6,38 @@
 </p>
 
 <p align="center">
+  <a href="#-documentation--repo-index">Index</a> •
   <a href="#-key-features">Key Features</a> •
-  <a href="#-installation-guide">Installation Guide</a> •
+  <a href="#-installation-guide">Installation</a> •
   <a href="#%EF%B8%8F-gui-overview">GUI Overview</a> •
-  <a href="#-quick-start-hyprland--ml4w">Quick Start</a> •
-  <a href="#-text-expansions">Text Expansions</a> •
-  <a href="#%EF%B8%8F-cli-reference">CLI Reference</a> •
+  <a href="CUSTOMIZE.md">Customize UI</a> •
+  <a href="use.md">User Guide</a> •
   <a href="#%EF%B8%8F-architecture">Architecture</a>
 </p>
+
+---
+
+## 🗂️ Documentation & Repo Index
+
+```text
+ProClip/
+├── README.md                 ──► Main overview & installation
+│   ├── #linux                ──► Linux one-step installer & packages
+│   ├── #windows              ──► Windows GUI setup, hotkeys & Win+V tip
+│   ├── #macos                ──► macOS CLI build
+│   ├── #gui-overview         ──► Linux & Windows GUI controls
+│   ├── #text-expansions      ──► Expand shortcuts (;gmail, ;gh, ;sig)
+│   ├── #cli-reference        ──► CLI commands (history, search, pin, copy)
+│   └── #configuration        ──► config.toml retention & privacy options
+├── use.md                    ──► Detailed daily workflow & Windows usage guide
+├── CUSTOMIZE.md              ──► Linux file locations, UI CSS/colors & tweaks
+├── install.sh                ──► Linux one-step installer & service setup
+└── uninstall.bat             ──► Windows uninstaller script
+```
+
+**Quick Jump:**
+- **Install:** [Linux](#-linux-fedora-arch-ubuntu-debian) · [Windows](#-windows) · [macOS](#-macos)
+- **Guides:** [How to Use (`use.md`)](use.md) · [How to Customize Linux UI (`CUSTOMIZE.md`)](CUSTOMIZE.md) · [Text Expansions](#-text-expansions) · [CLI Reference](#%EF%B8%8F-cli-reference)
 
 ---
 
@@ -123,15 +147,15 @@ Binaries will be in `target\release\`.
 | :--- | :--- |
 | **`Win + J`** | Open **Clipboard History** (latest first) |
 | **`Win + Alt + J`** | Open **Pinned Snippets** |
-| **Top tabs (`History` / `Pinned` / `Expand`)** | Switch between History, Pinned, and Text Expansion manager |
-| **`Enter`** or **Double-click** | Copy item to clipboard (`;` keys like `;mail` also **auto-paste** via `Ctrl+V`) |
+| **Top tabs (`History` / `Pinned` / `Expand` / `Settings`)** | Switch views, manage `;key \| value` expansions, or tweak UI & read Help |
+| **`Enter`** or **Double-click** | Copy item to clipboard (only **Expand** entries auto-paste via `Ctrl+V`) |
 | **`Ctrl + P`** or **Pin button** | Pin / Unpin selected item |
-| **`Ctrl + E`** or **Expand button** | Open the **`Key | Value`** Text Expansion editor & quick-paste list |
+| **`Ctrl + E`** or **Expand tab** | Open the **`Key \| Value`** Text Expansion editor & quick-paste list |
 | **Right-click** or **`Delete`** | Delete the selected item or expansion |
 | **`Esc`** or **Click outside** | Close immediately without disturbing external clicks |
 
+- **Watermark Tips & Expand GUI:** Matches Linux `proclip-ui` search bar tips and provides a dedicated `Expand` tab + `Settings` tab with live Theme / Text Size / Window Size / Curved Edge tweaks and built-in Help.
 - **Images & Animated GIFs:** Captured from clipboard (`PNG`, `GIF`, `CF_DIB`/`CF_DIBV5`, or single copied `.gif`/image file), previewed live (with GIF animation), and copied cleanly on Enter/double-click.
-- **Text Expansions GUI:** Click **`Expand`**, enter a Key (`;gmail`) and Value (`example@gmail.com`), click **`+ Add`**, and select/double-click any `;`-prefixed entry to auto-paste it directly. You can also type `;` in the History search bar.
 
 #### Uninstalling on Windows
 

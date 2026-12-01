@@ -393,7 +393,7 @@ fn run_direct(store: &Store, command: Commands, format: OutputFormat) -> Result<
                 bail!("entry {id} has neither text_content nor blob_path");
             };
             restore_to_wayland(&entry.mime_type, &bytes)?;
-            if want_paste || store.config().auto_paste {
+            if want_paste {
                 paste::trigger_auto_paste(store.config())?;
             }
             print_action("copied", id, format)?;
