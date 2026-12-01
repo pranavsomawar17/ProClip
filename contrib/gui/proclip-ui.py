@@ -223,6 +223,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
             Gtk4LayerShell.set_layer(self, Gtk4LayerShell.Layer.OVERLAY)
             Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.EXCLUSIVE)
 
+        # === Window Size (adjust popup width and height here) ===
         self.set_default_size(860, 520)
         self.set_resizable(False)
         self.apply_css()
@@ -277,7 +278,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
         paned.set_vexpand(True)
         self.body_stack.add_named(paned, "main")
 
-        # Left: scrollable list
+        # === List Pane Width ===
         list_scroll = Gtk.ScrolledWindow()
         list_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         list_scroll.set_size_request(380, -1)
@@ -414,9 +415,9 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.switch_mode("pinned" if permanent_only else "history")
 
     def apply_css(self) -> None:
+        # === Theme & Colors ===
+        # System color (~/.config/walker/colors.css) is applied only to the outer border.
         border_color = load_border_color()
-        # Keep system colors limited to the outer border only; keep all inner UI
-        # colors consistent with the classic ProClip dark palette.
         surface = "#1f1f28"
         on_surface = "#dcd7ba"
         surface_container = "#2a2a37"
@@ -427,6 +428,8 @@ class ProClipWindow(Gtk.ApplicationWindow):
         window {{
             background: transparent;
         }}
+
+        /* === Main Container & Outer Border === */
         .proclip-root {{
             background-color: {surface};
             color: {on_surface};
@@ -434,23 +437,27 @@ class ProClipWindow(Gtk.ApplicationWindow):
             border-radius: 16px;
             padding: 16px;
         }}
+
+        /* === Mode Tabs (History / Pinned / Expand) === */
         .tab-button {{
             background-color: {surface_container};
             color: {on_surface};
             font-weight: bold;
             padding: 7px 14px;
             border-radius: 10px;
-            border: 1px solid transparent;
+            border: 1px solid #353746;
         }}
         .tab-button:hover {{
-            background-color: #343446;
+            background-color: #323242;
             color: {on_surface};
         }}
         .tab-button.active {{
-            background-color: #3a3d52;
+            background-color: #16161e;
             color: {on_surface};
-            border: 1px solid #565b73;
+            border: 1px solid #0e0e14;
         }}
+
+        /* === Search & Text Inputs === */
         .search-input {{
             background-color: {surface_container};
             color: {on_surface};
@@ -458,6 +465,8 @@ class ProClipWindow(Gtk.ApplicationWindow):
             border-radius: 10px;
             padding: 6px 10px;
         }}
+
+        /* === History / Expand List Rows === */
         .list-scroll {{
             background: transparent;
         }}
@@ -481,6 +490,8 @@ class ProClipWindow(Gtk.ApplicationWindow):
             font-size: 11px;
             opacity: 0.7;
         }}
+
+        /* === Preview Pane & Pin Button === */
         .preview-pane {{
             background-color: {surface_container};
             border-radius: 12px;
@@ -509,6 +520,8 @@ class ProClipWindow(Gtk.ApplicationWindow):
             font-family: monospace;
             font-size: 13px;
         }}
+
+        /* === Footer Hint === */
         .footer-hint {{
             font-size: 11px;
             opacity: 0.6;
