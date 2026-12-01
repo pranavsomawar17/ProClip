@@ -625,7 +625,9 @@ class ProClipWindow(Gtk.ApplicationWindow):
     def _handoff_to_on_demand(self) -> bool:
         if self.uses_layer_shell:
             Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.ON_DEMAND)
-        GLib.timeout_add(50, self._arm_close_on_blur)
+        # Wait 150ms so any asynchronous compositor focus reaction to ON_DEMAND settles
+        # before arming close-on-blur.
+        GLib.timeout_add(150, self._arm_close_on_blur)
         return False
 
     def _arm_close_on_blur(self) -> bool:
