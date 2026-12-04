@@ -765,8 +765,13 @@ pub fn run() -> anyhow::Result<()> {
         }
         log_msg("Hotkeys registered");
 
-        open_view(ViewMode::History, true);
-        log_msg("Initial popup shown — entering message loop");
+        let start_hidden = std::env::args().any(|a| a == "--background" || a == "--hidden");
+        if start_hidden {
+            log_msg("Started in background mode (--background) — entering message loop");
+        } else {
+            open_view(ViewMode::History, true);
+            log_msg("Initial popup shown — entering message loop");
+        }
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
