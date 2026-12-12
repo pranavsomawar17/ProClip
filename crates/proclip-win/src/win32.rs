@@ -65,6 +65,7 @@ pub const WM_SIZE: UINT = 0x0005;
 pub const WM_ACTIVATE: UINT = 0x0006;
 pub const WM_SETFOCUS: UINT = 0x0007;
 pub const WM_PAINT: UINT = 0x000F;
+pub const WM_SETREDRAW: UINT = 0x000B;
 pub const WM_ERASEBKGND: UINT = 0x0014;
 pub const WM_SETFONT: UINT = 0x0030;
 pub const WM_MEASUREITEM: UINT = 0x002C;
@@ -561,6 +562,10 @@ pub fn apply_dwm_rounded_dark(hwnd: HWND, border_color: DWORD) -> bool {
         type FnDwmSetAttr =
             unsafe extern "system" fn(HWND, DWORD, *const c_void, DWORD) -> HRESULT;
         let dwm_set: FnDwmSetAttr = std::mem::transmute(proc);
+
+        // DWMWA_TRANSITIONS_FORCEDISABLED = 3 (snappy 0ms show/hide)
+        let disable_anim: BOOL = 1;
+        let _ = dwm_set(hwnd, 3, &disable_anim as *const BOOL as *const c_void, 4);
 
         // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
         let dark: BOOL = 1;

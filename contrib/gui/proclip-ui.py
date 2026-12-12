@@ -141,37 +141,50 @@ def fetch_entries(query: str, permanent_only: bool) -> list[dict]:
             "pinned": pinned_filter,
             "kind": None,
             "limit": 100,
-            "full": True,
+            "full": False,
         }
     else:
         req = {
             "cmd": "list",
             "pinned": pinned_filter,
             "kind": None,
-            "limit": 100,
+            "limit": 50,
             "offset": 0,
-            "full": True,
+            "full": False,
         }
 
     resp = ipc_call(req)
-    if resp.get("type") == "full_entries":
+    if resp.get("type") in ("summaries", "full_entries"):
         return results + resp.get("entries", [])
 
     # Fallback to CLI
     cli_args = ["--format", "json"]
     if query.strip():
-        cli_args += ["search", query.strip(), "--full", "--limit", "100"]
+        cli_args += ["search", query.strip(), "--limit", "100"]
         if permanent_only:
             cli_args.append("--permanent")
     elif permanent_only:
-        cli_args += ["permanent", "--full", "--limit", "100"]
+        cli_args += ["permanent", "--limit", "50"]
     else:
-        cli_args += ["history", "--all", "--full", "--limit", "100"]
+        cli_args += ["history", "--all", "--limit", "50"]
     out = cli_fallback(cli_args)
     try:
         return results + (json.loads(out) if out.strip() else [])
     except json.JSONDecodeError:
         return results
+
+
+def fetch_full_entry(entry_id: int) -> dict | None:
+    if entry_id <= 0:
+        return None
+    resp = ipc_call({"cmd": "get", "id": entry_id})
+    if resp.get("type") == "entry":
+        return resp.get("entry")
+    out = cli_fallback(["--format", "json", "show", str(entry_id)])
+    try:
+        return json.loads(out) if out.strip() else None
+    except json.JSONDecodeError:
+        return None
 
 
 def format_relative_time(ms: int) -> str:
@@ -208,6 +221,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.view_mode = "pinned" if permanent_only else "history"
         self.entries: list[dict] = []
         self.expansions: list[dict] = []
+        self.entry_cache: dict[int, dict] = {}
         self.selected_entry: dict | None = None
         self.selected_expansion: dict | None = None
         self.search_timeout_id: int | None = None
@@ -584,7 +598,12 @@ class ProClipWindow(Gtk.ApplicationWindow):
         vbox.append(title)
 
         rel = format_relative_time(item.get("last_used_at", 0))
-        sub_str = f"📌 Pinned · {rel}" if item.get("is_pinned") else rel
+        if item.get("is_expansion"):
+            sub_str = f"⚡ Auto-Paste · {item.get('trigger', '')}"
+        elif item.get("is_pinned"):
+            sub_str = f"📌 Pinned · {rel}"
+        else:
+            sub_str = rel
         sub = Gtk.Label(label=sub_str)
         sub.set_xalign(0.0)
         sub.add_css_class("entry-subtext")
@@ -645,11 +664,22 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.preview_meta.set_text(f"{mime}  •  {size} B  •  {rel}")
 
         kind = item.get("kind")
-        if kind in ("image", "gif") and item.get("blob_path") and os.path.exists(item["blob_path"]):
-            self.preview_image.set_file(Gio.File.new_for_path(item["blob_path"]))
+        entry_id = item.get("id", -1)
+        resolved = item
+        if entry_id > 0 and item.get("text_content") is None and item.get("blob_path") is None:
+            cached = self.entry_cache.get(entry_id)
+            if cached is None:
+                cached = fetch_full_entry(entry_id)
+                if cached is not None:
+                    self.entry_cache[entry_id] = cached
+            if cached is not None:
+                resolved = cached
+
+        if kind in ("image", "gif") and resolved.get("blob_path") and os.path.exists(resolved["blob_path"]):
+            self.preview_image.set_file(Gio.File.new_for_path(resolved["blob_path"]))
             self.preview_stack.set_visible_child_name("image")
         else:
-            full_text = item.get("text_content") or item.get("preview") or ""
+            full_text = resolved.get("text_content") or item.get("preview") or ""
             self.preview_text.get_buffer().set_text(full_text)
             self.preview_stack.set_visible_child_name("text")
 
@@ -685,6 +715,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.refresh_entries(self.search_entry.get_text(), preserve_index=idx)
 
     def delete_entry(self, entry_id: int, preserve_index: int) -> None:
+        self.entry_cache.pop(entry_id, None)
         resp = ipc_call({"cmd": "delete", "id": entry_id})
         if resp.get("type") == "error":
             cli_fallback(["delete", str(entry_id)])
