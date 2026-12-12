@@ -1,0 +1,13 @@
+[Unit]
+Description=ProClip GTK4 LayerShell UI Resident Service
+PartOf=graphical-session.target
+After=graphical-session.target proclipd.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/proclip-ui --service
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

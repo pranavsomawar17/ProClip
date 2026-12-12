@@ -135,11 +135,18 @@ cargo build --release -p proclip-win -p proclip-cli
 ```
 Binaries will be in `target\release\`.
 
-#### Step 3 — Run & Auto-Start
+#### Step 3 — Run & Auto-Run Silently in Background
 
-1. **Double-click `proclip-win.exe`** — the GUI opens immediately.
-2. It stays running in the background after you press `Esc` or select an item.
-3. **Auto-start on login:** Press `Win + R` → type `shell:startup` → press Enter → place a shortcut to `proclip-win.exe` in that folder.
+1. **Manual launch:** Double-click **`proclip-win.exe`** — it opens the GUI immediately so you know it is active, and stays running in the background after you press `Esc` or copy an item.
+2. **Auto-run silently in the background on Windows startup (`shell:startup`):**
+   1. Right-click **`proclip-win.exe`** → **Create shortcut**.
+   2. Right-click the new shortcut → **Properties**.
+   3. In the **Target** field, append `--background` after the closing quote:
+      ```text
+      "C:\path\to\proclip-win.exe" --background
+      ```
+   4. Press **`Win + R`**, type `shell:startup`, press **`Enter`**, and move that shortcut into the Startup folder.
+   - *(On reboot, ProClip launches silently in the background without popping up a window, ready whenever you press `Win + J` or `Win + Alt + J`!)*
 
 #### Step 4 — Windows Keyboard Shortcuts & Features
 

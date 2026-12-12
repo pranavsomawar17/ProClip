@@ -225,6 +225,7 @@ By default on Windows, only `;`-prefixed expansions auto-paste while regular cli
 auto_paste = true
 ```
 
-### Troubleshooting & Uninstall
+### Background Autostart & Troubleshooting
+- **Silent background startup on Windows:** Create a shortcut to `proclip-win.exe`, open **Properties**, append `--background` to **Target** (`"C:\path\to\proclip-win.exe" --background`), and place the shortcut in `Win + R` → `shell:startup`.
 - **Logs:** Startup diagnostics and errors are written to `%LOCALAPPDATA%\proclip\proclip-win.log` (clipboard contents are never logged).
 - **Uninstall:** Run `uninstall.bat` to stop ProClip, remove the startup shortcut, delete binaries, and optionally wipe stored history.

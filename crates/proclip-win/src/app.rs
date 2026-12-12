@@ -22,12 +22,15 @@ use std::cell::{Cell, RefCell};
 use std::panic::catch_unwind;
 use std::path::PathBuf;
 use std::ptr::null_mut;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 // ── hotkey & timer IDs ──────────────────────────────────────────────────────
 const HOTKEY_HISTORY: i32 = 1; // Win + J
 const HOTKEY_PINNED: i32 = 2;  // Win + Alt + J
 const TIMER_GIF_FRAME: usize = 1;
+const TIMER_SEARCH_DEBOUNCE: usize = 2;
+const TIMER_PREVIEW_FULL: usize = 3;
 
 // ── control IDs ─────────────────────────────────────────────────────────────
 const ID_BTN_HISTORY: usize = 101;
@@ -358,6 +361,12 @@ struct AppState {
     current_is_pinned: bool,
     preview_frames: Vec<DecodedFrame>,
     preview_frame_idx: usize,
+    preview_seq: usize,
+    pending_media: Option<(String, String)>,
+    loaded_mode: Option<ViewMode>,
+    dirty_history: bool,
+    dirty_pinned: bool,
+    dirty_expand: bool,
     last_restored_hashes: Vec<(String, Instant)>,
     prev_foreground: Option<HWND>,
 }
@@ -369,6 +378,7 @@ thread_local! {
     static VIEW: Cell<ViewMode> = const { Cell::new(ViewMode::History) };
     static IS_ACTIVATED: Cell<bool> = const { Cell::new(false) };
     static IN_MODAL: Cell<bool> = const { Cell::new(false) };
+    static IGNORE_SEARCH_CHANGE: Cell<bool> = const { Cell::new(false) };
 
     static ORIG_SEARCH_PROC: Cell<Option<WNDPROC>> = const { Cell::new(None) };
     static ORIG_LIST_PROC: Cell<Option<WNDPROC>> = const { Cell::new(None) };
@@ -377,6 +387,8 @@ thread_local! {
     static ORIG_EXP_VAL_PROC: Cell<Option<WNDPROC>> = const { Cell::new(None) };
     static ORIG_IMG_PROC: Cell<Option<WNDPROC>> = const { Cell::new(None) };
 }
+
+static PREVIEW_RESULT: Mutex<Option<(usize, Vec<DecodedFrame>)>> = Mutex::new(None);
 
 // ── diagnostics & panic helpers ─────────────────────────────────────────────
 fn log_msg(msg: &str) {
@@ -735,6 +747,12 @@ pub fn run() -> anyhow::Result<()> {
                 current_is_pinned: false,
                 preview_frames: Vec::new(),
                 preview_frame_idx: 0,
+                preview_seq: 0,
+                pending_media: None,
+                loaded_mode: None,
+                dirty_history: true,
+                dirty_pinned: true,
+                dirty_expand: true,
                 last_restored_hashes: Vec::new(),
                 prev_foreground: None,
             });
@@ -1122,6 +1140,10 @@ unsafe fn wnd_proc_inner(
             open_view(ViewMode::History, false);
             0
         }
+        WM_APP_PREVIEW_READY => {
+            on_preview_ready(hwnd, wparam);
+            0
+        }
         WM_ACTIVATE => {
             let act_state = loword(wparam);
             if act_state == WA_INACTIVE {
@@ -1139,6 +1161,16 @@ unsafe fn wnd_proc_inner(
         WM_TIMER => {
             if wparam == TIMER_GIF_FRAME {
                 on_gif_timer(hwnd);
+                return 0;
+            }
+            if wparam == TIMER_SEARCH_DEBOUNCE {
+                KillTimer(hwnd, TIMER_SEARCH_DEBOUNCE);
+                refresh_list(0);
+                return 0;
+            }
+            if wparam == TIMER_PREVIEW_FULL {
+                KillTimer(hwnd, TIMER_PREVIEW_FULL);
+                on_preview_full_timer(hwnd);
                 return 0;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1170,7 +1202,11 @@ unsafe fn wnd_proc_inner(
                 (ID_BTN_PINNED, BN_CLICKED) => open_view(ViewMode::Pinned, false),
                 (ID_BTN_EXPAND, BN_CLICKED) => open_view(ViewMode::Expand, false),
                 (ID_BTN_SETTINGS, BN_CLICKED) => open_view(ViewMode::Settings, false),
-                (ID_SEARCH, EN_CHANGE) => refresh_list(0),
+                (ID_SEARCH, EN_CHANGE) => {
+                    if !IGNORE_SEARCH_CHANGE.get() {
+                        SetTimer(hwnd, TIMER_SEARCH_DEBOUNCE, 35, None);
+                    }
+                }
                 (ID_LIST, LBN_SELCHANGE) => update_preview(),
                 (ID_LIST, LBN_DBLCLK) => copy_selected_and_hide(),
                 (ID_PIN_BTN, BN_CLICKED) => toggle_pin_selected(),
@@ -1921,6 +1957,8 @@ unsafe fn on_clipboard_update(hwnd: HWND) {
                     return;
                 }
                 if !text.trim().is_empty() && st.store.insert_text(&text, mime, None).is_ok() {
+                    st.dirty_history = true;
+                    st.dirty_pinned = true;
                     refresh_needed = true;
                 }
             }
@@ -1930,6 +1968,8 @@ unsafe fn on_clipboard_update(hwnd: HWND) {
                     return;
                 }
                 if st.store.insert_blob(&bytes, &mime, None).is_ok() {
+                    st.dirty_history = true;
+                    st.dirty_pinned = true;
                     refresh_needed = true;
                 }
             }
@@ -1993,6 +2033,8 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
 
     VIEW.set(mode);
     KillTimer(ui.hwnd_main, TIMER_GIF_FRAME);
+    KillTimer(ui.hwnd_main, TIMER_SEARCH_DEBOUNCE);
+    KillTimer(ui.hwnd_main, TIMER_PREVIEW_FULL);
 
     let show_hist = if matches!(mode, ViewMode::History | ViewMode::Pinned) { SW_SHOW } else { SW_HIDE };
     let show_exp = if mode == ViewMode::Expand { SW_SHOW } else { SW_HIDE };
@@ -2035,17 +2077,53 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
                 ui.hwnd_footer,
                 to_wide("Enter / DblClick: Copy (;expand auto-pastes)  •  Ctrl+P: Pin  •  Right-click / Del: Delete  •  Esc: Close").as_ptr(),
             );
-            SetWindowTextW(ui.hwnd_search, to_wide("").as_ptr());
-            refresh_list(0);
+            let had_search = GetWindowTextLengthW(ui.hwnd_search) > 0;
+            if had_search {
+                IGNORE_SEARCH_CHANGE.set(true);
+                SetWindowTextW(ui.hwnd_search, to_wide("").as_ptr());
+                IGNORE_SEARCH_CHANGE.set(false);
+            }
+            let need_reload = had_search
+                || STATE
+                    .with(|s| {
+                        let Ok(g) = s.try_borrow() else { return true };
+                        let Some(ref st) = *g else { return true };
+                        if st.loaded_mode != Some(mode) {
+                            return true;
+                        }
+                        match mode {
+                            ViewMode::History => st.dirty_history,
+                            ViewMode::Pinned => st.dirty_pinned,
+                            _ => true,
+                        }
+                    });
+            if need_reload {
+                refresh_list(0);
+            } else {
+                // Re-arm preview in case GIF timer was killed on hide.
+                update_preview();
+            }
         }
         ViewMode::Expand => {
             SetWindowTextW(
                 ui.hwnd_footer,
                 to_wide("Enter / DblClick: Copy & Auto-Paste  •  Right-click / Del: Remove  •  Esc / Click outside: Close").as_ptr(),
             );
-            SetWindowTextW(ui.hwnd_exp_key, to_wide("").as_ptr());
-            SetWindowTextW(ui.hwnd_exp_val, to_wide("").as_ptr());
-            refresh_expand_list(0);
+            if GetWindowTextLengthW(ui.hwnd_exp_key) > 0 {
+                SetWindowTextW(ui.hwnd_exp_key, to_wide("").as_ptr());
+            }
+            if GetWindowTextLengthW(ui.hwnd_exp_val) > 0 {
+                SetWindowTextW(ui.hwnd_exp_val, to_wide("").as_ptr());
+            }
+            let need_reload = STATE.with(|s| {
+                s.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|st| st.dirty_expand))
+                    .unwrap_or(true)
+            });
+            if need_reload {
+                refresh_expand_list(0);
+            }
         }
         ViewMode::Settings => {
             SetWindowTextW(
@@ -2084,6 +2162,8 @@ unsafe fn hide_popup() {
     IS_ACTIVATED.set(false);
     if let Some(ui) = UI.get() {
         KillTimer(ui.hwnd_main, TIMER_GIF_FRAME);
+        KillTimer(ui.hwnd_main, TIMER_SEARCH_DEBOUNCE);
+        KillTimer(ui.hwnd_main, TIMER_PREVIEW_FULL);
         ShowWindow(ui.hwnd_main, SW_HIDE);
     }
 }
@@ -2135,7 +2215,7 @@ unsafe fn refresh_list(preserve_idx: i32) {
         let filter = ListFilter {
             pinned: if permanent_only { Some(true) } else { None },
             kind: None,
-            limit: 100,
+            limit: if q_trim.is_empty() { 50 } else { 100 },
             offset: 0,
         };
         let entries = if q_trim.is_empty() {
@@ -2149,11 +2229,23 @@ unsafe fn refresh_list(preserve_idx: i32) {
 
         let lines: Vec<Vec<u16>> = rows.iter().map(|r| to_wide(&r.display_text())).collect();
         st.rows = rows;
+        if q_trim.is_empty() {
+            let mode = VIEW.get();
+            st.loaded_mode = Some(mode);
+            if mode == ViewMode::History {
+                st.dirty_history = false;
+            } else if mode == ViewMode::Pinned {
+                st.dirty_pinned = false;
+            }
+        } else {
+            st.loaded_mode = None;
+        }
         Some(lines)
     });
 
     let Some(lines) = display else { return };
 
+    SendMessageW(ui.hwnd_list, WM_SETREDRAW, 0, 0);
     SendMessageW(ui.hwnd_list, LB_RESETCONTENT, 0, 0);
     for line in &lines {
         SendMessageW(ui.hwnd_list, LB_ADDSTRING, 0, line.as_ptr() as LPARAM);
@@ -2162,6 +2254,8 @@ unsafe fn refresh_list(preserve_idx: i32) {
         let target = preserve_idx.clamp(0, (lines.len() as i32) - 1);
         SendMessageW(ui.hwnd_list, LB_SETCURSEL, target as WPARAM, 0);
     }
+    SendMessageW(ui.hwnd_list, WM_SETREDRAW, 1, 0);
+    InvalidateRect(ui.hwnd_list, null_ptr(), 1);
 
     update_preview();
 }
@@ -2181,12 +2275,13 @@ unsafe fn move_selection(delta: i32) {
 unsafe fn update_preview() {
     let Some(ui) = UI.get() else { return };
     KillTimer(ui.hwnd_main, TIMER_GIF_FRAME);
+    KillTimer(ui.hwnd_main, TIMER_PREVIEW_FULL);
     let idx = SendMessageW(ui.hwnd_list, LB_GETCURSEL, 0, 0) as i32;
 
     enum PreviewInfo {
         Empty,
         Text { meta: String, text: String },
-        Media { meta: String, mime: String, blob_path: String },
+        Media { meta: String, mime: String, blob_path: String, thumb_path: Option<String> },
     }
 
     let info = STATE.with(|s| {
@@ -2197,6 +2292,8 @@ unsafe fn update_preview() {
         let st = guard.as_mut()?;
         st.preview_frames.clear();
         st.preview_frame_idx = 0;
+        st.preview_seq = st.preview_seq.wrapping_add(1);
+        st.pending_media = None;
 
         if idx < 0 || (idx as usize) >= st.rows.len() {
             st.current_is_pinned = false;
@@ -2221,6 +2318,7 @@ unsafe fn update_preview() {
                                 meta,
                                 mime: full.mime_type,
                                 blob_path,
+                                thumb_path: summary.thumb_path,
                             });
                         }
                     }
@@ -2254,47 +2352,121 @@ unsafe fn update_preview() {
             ShowWindow(ui.hwnd_img_preview, SW_HIDE);
             ShowWindow(ui.hwnd_preview, SW_SHOW);
         }
-        PreviewInfo::Media { meta, mime, blob_path } => {
+        PreviewInfo::Media { meta, mime, blob_path, thumb_path } => {
             SetWindowTextW(ui.hwnd_meta, to_wide(&meta).as_ptr());
-            let decoded = std::fs::read(&blob_path)
-                .ok()
+            // Show fast 128x128 thumbnail first if available; delay full/GIF decode by 80ms so scrolling never stalls.
+            let fast_frames = thumb_path
+                .as_deref()
+                .and_then(|tp| std::fs::read(tp).ok())
                 .and_then(|bytes| {
                     decode_preview_frames(
                         &bytes,
-                        &mime,
+                        "image/png",
                         ui.preview_w.max(64) as u32,
                         ui.preview_h.max(64) as u32,
                     )
                 });
-            if let Some(frames) = decoded {
-                let first_delay = if frames.len() > 1 {
-                    Some(frames[0].delay_ms.max(20))
-                } else {
-                    None
-                };
+
+            if let Some(frames) = fast_frames {
                 let _ = STATE.with(|s| {
                     if let Ok(mut guard) = s.try_borrow_mut() {
                         if let Some(ref mut st) = *guard {
                             st.preview_frames = frames;
                             st.preview_frame_idx = 0;
+                            st.pending_media = Some((mime, blob_path));
                         }
                     }
                 });
                 ShowWindow(ui.hwnd_preview, SW_HIDE);
                 ShowWindow(ui.hwnd_img_preview, SW_SHOW);
                 InvalidateRect(ui.hwnd_img_preview, null_ptr(), 1);
-                if let Some(delay) = first_delay {
-                    SetTimer(ui.hwnd_main, TIMER_GIF_FRAME, delay, None);
-                }
+                SetTimer(ui.hwnd_main, TIMER_PREVIEW_FULL, 80, None);
             } else {
-                ShowWindow(ui.hwnd_img_preview, SW_HIDE);
-                ShowWindow(ui.hwnd_preview, SW_SHOW);
-                SetWindowTextW(ui.hwnd_preview, to_wide("[Image preview unavailable]").as_ptr());
+                let seq = STATE
+                    .with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| st.preview_seq)))
+                    .unwrap_or(0);
+                spawn_media_decode(&ui, seq, mime, blob_path);
             }
         }
     }
 
     InvalidateRect(ui.hwnd_pin_btn, null_ptr(), 1);
+}
+
+unsafe fn on_preview_full_timer(hwnd_main: HWND) {
+    let Some(ui) = UI.get() else { return };
+    if IsWindowVisible(hwnd_main) == 0
+        || !matches!(VIEW.get(), ViewMode::History | ViewMode::Pinned)
+    {
+        return;
+    }
+    let pending = STATE.with(|s| {
+        let Ok(mut guard) = s.try_borrow_mut() else { return None };
+        let st = guard.as_mut()?;
+        st.pending_media.take().map(|(m, p)| (st.preview_seq, m, p))
+    });
+    if let Some((seq, mime, blob_path)) = pending {
+        spawn_media_decode(&ui, seq, mime, blob_path);
+    }
+}
+
+unsafe fn spawn_media_decode(ui: &UiHandles, seq: usize, mime: String, blob_path: String) {
+    let max_w = ui.preview_w.max(64) as u32;
+    let max_h = ui.preview_h.max(64) as u32;
+    let hwnd_addr = ui.hwnd_main as usize;
+
+    std::thread::spawn(move || {
+        let decoded = std::fs::read(&blob_path).ok().and_then(|bytes| {
+            decode_preview_frames(&bytes, &mime, max_w, max_h)
+        });
+        if let Some(frames) = decoded {
+            if let Ok(mut slot) = PREVIEW_RESULT.lock() {
+                *slot = Some((seq, frames));
+            }
+            PostMessageW(hwnd_addr as HWND, WM_APP_PREVIEW_READY, seq as WPARAM, 0);
+        }
+    });
+}
+
+unsafe fn on_preview_ready(hwnd_main: HWND, seq: usize) {
+    let Some(ui) = UI.get() else { return };
+    if IsWindowVisible(hwnd_main) == 0
+        || !matches!(VIEW.get(), ViewMode::History | ViewMode::Pinned)
+    {
+        return;
+    }
+    let result = PREVIEW_RESULT.lock().ok().and_then(|mut s| {
+        if s.as_ref().map(|(id, _)| *id) == Some(seq) {
+            s.take().map(|(_, frames)| frames)
+        } else {
+            None
+        }
+    });
+    let Some(frames) = result else { return };
+
+    let first_delay = if frames.len() > 1 {
+        Some(frames[0].delay_ms.max(20))
+    } else {
+        None
+    };
+    let applied = STATE.with(|s| {
+        let Ok(mut guard) = s.try_borrow_mut() else { return false };
+        let Some(ref mut st) = *guard else { return false };
+        if st.preview_seq != seq {
+            return false;
+        }
+        st.preview_frames = frames;
+        st.preview_frame_idx = 0;
+        true
+    });
+    if applied {
+        ShowWindow(ui.hwnd_preview, SW_HIDE);
+        ShowWindow(ui.hwnd_img_preview, SW_SHOW);
+        InvalidateRect(ui.hwnd_img_preview, null_ptr(), 1);
+        if let Some(delay) = first_delay {
+            SetTimer(ui.hwnd_main, TIMER_GIF_FRAME, delay, None);
+        }
+    }
 }
 
 unsafe fn toggle_pin_selected() {
@@ -2313,6 +2485,8 @@ unsafe fn toggle_pin_selected() {
             } else {
                 let _ = st.store.pin(entry.id);
             }
+            st.dirty_history = true;
+            st.dirty_pinned = true;
             return true;
         }
         false
@@ -2330,10 +2504,13 @@ unsafe fn delete_at_index(idx: i32) {
         match st.rows.get(idx as usize) {
             Some(ListRow::Entry(entry)) => {
                 let _ = st.store.delete(entry.id);
+                st.dirty_history = true;
+                st.dirty_pinned = true;
                 true
             }
             Some(ListRow::Expansion(exp)) => {
                 let _ = st.store.remove_expansion(&exp.trigger);
+                st.dirty_expand = true;
                 true
             }
             None => false,
@@ -2354,6 +2531,7 @@ unsafe fn refresh_expand_list(preserve_idx: i32) {
         let Ok(mut guard) = s.try_borrow_mut() else { return None };
         let st = guard.as_mut()?;
         st.expansions = st.store.list_expansions(false).unwrap_or_default();
+        st.dirty_expand = false;
         let out = st
             .expansions
             .iter()
@@ -2366,6 +2544,7 @@ unsafe fn refresh_expand_list(preserve_idx: i32) {
     });
 
     let Some(lines) = lines else { return };
+    SendMessageW(ui.hwnd_exp_list, WM_SETREDRAW, 0, 0);
     SendMessageW(ui.hwnd_exp_list, LB_RESETCONTENT, 0, 0);
     for line in &lines {
         SendMessageW(ui.hwnd_exp_list, LB_ADDSTRING, 0, line.as_ptr() as LPARAM);
@@ -2374,6 +2553,8 @@ unsafe fn refresh_expand_list(preserve_idx: i32) {
         let target = preserve_idx.clamp(0, (lines.len() as i32) - 1);
         SendMessageW(ui.hwnd_exp_list, LB_SETCURSEL, target as WPARAM, 0);
     }
+    SendMessageW(ui.hwnd_exp_list, WM_SETREDRAW, 1, 0);
+    InvalidateRect(ui.hwnd_exp_list, null_ptr(), 1);
 }
 
 unsafe fn add_expansion_from_inputs() {

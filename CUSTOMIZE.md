@@ -15,7 +15,7 @@ This guide explains where ProClip stores every file on Linux, how to customize t
 | **SQLite Database** | `~/.local/share/proclip/proclip.db` | Clipboard entries, FTS5 search index, expansions |
 | **Image / GIF Blobs** | `~/.local/share/proclip/blobs/` | Original PNG/JPEG/GIF payloads & thumbnails (`thumbs/`) |
 | **IPC Socket** | `$XDG_RUNTIME_DIR/proclip.sock` | Sub-millisecond daemon socket |
-| **Systemd Service** | `~/.config/systemd/user/proclipd.service` | User service auto-starting `proclipd` |
+| **Systemd Services** | `~/.config/systemd/user/proclipd.service` & `proclip-ui.service` | User services for `proclipd` and zero-cold-start `proclip-ui --service` |
 | **Walker / Elephant Menus** | `~/.config/elephant/menus/proclip*.lua` | Optional Walker menu integration |
 | **Theme Colors (Optional)** | `~/.config/walker/colors.css` | Auto-synced by `proclip-ui` if present |
 
