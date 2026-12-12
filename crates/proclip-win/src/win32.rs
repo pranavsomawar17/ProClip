@@ -83,6 +83,7 @@ pub const WM_HOTKEY: UINT = 0x0312;
 pub const WM_CLIPBOARDUPDATE: UINT = 0x031D;
 pub const WM_USER: UINT = 0x0400;
 pub const WM_APP_SHOW: UINT = WM_USER + 1;
+pub const WM_APP_PREVIEW_READY: UINT = WM_USER + 2;
 
 pub const WA_INACTIVE: WORD = 0;
 

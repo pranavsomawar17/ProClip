@@ -4,47 +4,74 @@ ProClip GTK4 + LayerShell GUI frontend.
 Talks directly to proclipd over the Unix domain socket for sub-millisecond queries.
 
 Features:
-- Instant pop-in / pop-out (paired with Hyprland `layerrule` `no_anim = true` on namespace `proclip`).
+- Instant pop-in / pop-out (resident `--service` mode eliminates Python/GTK4 cold-start).
+- Gtk.ListView + Gio.ListStore row recycling + cached Gdk.Texture thumbnails.
 - Latest-first ordering (no alphabetical reordering).
-- Enter anywhere copies the selected entry and closes immediately.
-- Right-click on any item deletes it immediately (and nothing else).
-- Clickable Pin icon on the preview pane (and Ctrl+P) to pin/unpin entries.
-- Supports both history mode (SUPER+V) and permanent pinned mode (--permanent / SUPER+SHIFT+V).
+- Expand mode (`Key | Value`) + inline `;` search (`⚡ Auto-Paste`); normal/pinned copy only.
+- Click outside closes without disturbing external clicks.
 """
 
 import argparse
-import json
 import os
-import re
-import signal
 import socket
-import subprocess
 import sys
-import time
 
-import gi
+
+def _runtime_dir() -> str:
+    return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+
+
+def ui_socket_path() -> str:
+    return os.path.join(_runtime_dir(), "proclip-ui.sock")
+
+
+def _try_trigger_service() -> bool:
+    """Fast-path: toggle resident `--service` before importing gi/GTK4."""
+    if "--service" in sys.argv:
+        return False
+    sock_file = ui_socket_path()
+    if not os.path.exists(sock_file):
+        return False
+    cmd = "toggle:pinned\n" if "--permanent" in sys.argv else "toggle:history\n"
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
+            s.connect(sock_file)
+            s.sendall(cmd.encode("utf-8"))
+        return True
+    except OSError:
+        return False
+
+
+if __name__ == "__main__" and _try_trigger_service():
+    raise SystemExit(0)
+
+import json  # noqa: E402
+import re  # noqa: E402
+import signal  # noqa: E402
+import subprocess  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, Gtk4LayerShell  # noqa: E402
-
-
-def runtime_dir() -> str:
-    return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Gtk4LayerShell  # noqa: E402
 
 
 def socket_path() -> str:
     return os.environ.get("PROCLIP_SOCKET_PATH") or os.path.join(
-        runtime_dir(), "proclip.sock"
+        _runtime_dir(), "proclip.sock"
     )
 
 
 def pid_file_path() -> str:
-    return os.path.join(runtime_dir(), "proclip-ui.pid")
+    return os.path.join(_runtime_dir(), "proclip-ui.pid")
 
 
 def toggle_existing_instance() -> bool:
-    """If another proclip-ui is already open, kill it and return True (toggle off)."""
+    """If another standalone proclip-ui is already open, kill it and return True."""
     pid_path = pid_file_path()
     if os.path.exists(pid_path):
         try:
@@ -74,6 +101,13 @@ def cleanup_pid_file() -> None:
             with open(pid_path, "r", encoding="utf-8") as f:
                 if f.read().strip() == str(os.getpid()):
                     os.remove(pid_path)
+    except OSError:
+        pass
+
+
+def cleanup_ui_socket() -> None:
+    try:
+        os.remove(ui_socket_path())
     except OSError:
         pass
 
@@ -214,23 +248,36 @@ def load_border_color() -> str:
     return border
 
 
+class ClipRowItem(GObject.Object):
+    """Lightweight GObject wrapper stored inside Gio.ListStore for Gtk.ListView."""
+
+    def __init__(self, data: dict, index: int):
+        super().__init__()
+        self.data = data
+        self.index = index
+
+
 class ProClipWindow(Gtk.ApplicationWindow):
-    def __init__(self, app: Gtk.Application, permanent_only: bool):
+    def __init__(self, app: Gtk.Application, permanent_only: bool, service_mode: bool = False):
         super().__init__(application=app, title="ProClip")
+        self.service_mode = service_mode
         self.permanent_only = permanent_only
         self.view_mode = "pinned" if permanent_only else "history"
         self.entries: list[dict] = []
         self.expansions: list[dict] = []
         self.entry_cache: dict[int, dict] = {}
+        self.thumb_cache: dict[str, Gdk.Texture] = {}
         self.selected_entry: dict | None = None
         self.selected_expansion: dict | None = None
         self.search_timeout_id: int | None = None
+        self._handoff_timer_id: int | None = None
+        self._arm_timer_id: int | None = None
+
         self.uses_layer_shell = Gtk4LayerShell.is_supported()
         self._was_focused = False
         self._handoff_done = False
         self._close_on_blur = not self.uses_layer_shell
 
-        # Configure Wayland LayerShell for instant overlay popup
         if self.uses_layer_shell:
             Gtk4LayerShell.init_for_window(self)
             Gtk4LayerShell.set_namespace(self, "proclip")
@@ -292,7 +339,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
         paned.set_vexpand(True)
         self.body_stack.add_named(paned, "main")
 
-        # === List Pane Width ===
+        # === List Pane Width (Gtk.ListView recycles row widgets) ===
         list_scroll = Gtk.ScrolledWindow()
         list_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         list_scroll.set_size_request(380, -1)
@@ -300,13 +347,20 @@ class ProClipWindow(Gtk.ApplicationWindow):
         list_scroll.add_css_class("list-scroll")
         paned.append(list_scroll)
 
-        self.listbox = Gtk.ListBox()
-        self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.listbox.set_activate_on_single_click(False)
-        self.listbox.add_css_class("entry-list")
-        self.listbox.connect("row-selected", self.on_row_selected)
-        self.listbox.connect("row-activated", self.on_row_activated)
-        list_scroll.set_child(self.listbox)
+        self.list_store = Gio.ListStore.new(ClipRowItem)
+        self.selection_model = Gtk.SingleSelection.new(self.list_store)
+        self.selection_model.set_autoselect(True)
+        self.selection_model.connect("selection-changed", self.on_listview_selection_changed)
+
+        entry_factory = Gtk.SignalListItemFactory()
+        entry_factory.connect("setup", self._setup_entry_row)
+        entry_factory.connect("bind", self._bind_entry_row)
+
+        self.listview = Gtk.ListView.new(self.selection_model, entry_factory)
+        self.listview.set_single_click_activate(False)
+        self.listview.add_css_class("entry-list")
+        self.listview.connect("activate", self.on_listview_activate)
+        list_scroll.set_child(self.listview)
 
         # Right: preview card with pin icon button
         preview_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -315,7 +369,6 @@ class ProClipWindow(Gtk.ApplicationWindow):
         preview_box.add_css_class("preview-pane")
         paned.append(preview_box)
 
-        # Preview top bar: metadata + Pin icon button
         preview_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         preview_box.append(preview_header)
 
@@ -338,7 +391,6 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.pin_button.connect("clicked", self.on_pin_clicked)
         preview_header.append(self.pin_button)
 
-        # Preview content area (stack for text vs image)
         self.preview_stack = Gtk.Stack()
         self.preview_stack.set_vexpand(True)
         self.preview_stack.set_hexpand(True)
@@ -360,7 +412,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.preview_image.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.preview_stack.add_named(self.preview_image, "image")
 
-        # Expand mode page: Key | Value + Add button + scrollable list
+        # Expand mode page: Key | Value + Add button + ListView
         expand_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         expand_page.set_vexpand(True)
         expand_page.set_hexpand(True)
@@ -400,13 +452,20 @@ class ProClipWindow(Gtk.ApplicationWindow):
         exp_scroll.add_css_class("preview-pane")
         expand_page.append(exp_scroll)
 
-        self.exp_listbox = Gtk.ListBox()
-        self.exp_listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.exp_listbox.set_activate_on_single_click(False)
-        self.exp_listbox.add_css_class("entry-list")
-        self.exp_listbox.connect("row-selected", self.on_exp_row_selected)
-        self.exp_listbox.connect("row-activated", self.on_exp_row_activated)
-        exp_scroll.set_child(self.exp_listbox)
+        self.exp_store = Gio.ListStore.new(ClipRowItem)
+        self.exp_selection = Gtk.SingleSelection.new(self.exp_store)
+        self.exp_selection.set_autoselect(True)
+        self.exp_selection.connect("selection-changed", self.on_exp_selection_changed)
+
+        exp_factory = Gtk.SignalListItemFactory()
+        exp_factory.connect("setup", self._setup_exp_row)
+        exp_factory.connect("bind", self._bind_exp_row)
+
+        self.exp_listview = Gtk.ListView.new(self.exp_selection, exp_factory)
+        self.exp_listview.set_single_click_activate(False)
+        self.exp_listview.add_css_class("entry-list")
+        self.exp_listview.connect("activate", self.on_exp_listview_activate)
+        exp_scroll.set_child(self.exp_listview)
 
         # Footer hint
         self.footer_hint = Gtk.Label()
@@ -426,7 +485,8 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.add_controller(self.focus_ctrl)
         self.connect("notify::is-active", self.on_active_changed)
 
-        self.switch_mode("pinned" if permanent_only else "history")
+        if not service_mode:
+            self.switch_mode("pinned" if permanent_only else "history")
 
     def apply_css(self) -> None:
         # === Theme & Colors ===
@@ -553,92 +613,133 @@ class ProClipWindow(Gtk.ApplicationWindow):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
-    def refresh_entries(self, query: str, preserve_index: int = 0) -> None:
-        self.entries = fetch_entries(query, self.permanent_only)
+    def _get_cached_texture(self, path: str) -> Gdk.Texture | None:
+        tex = self.thumb_cache.get(path)
+        if tex is not None:
+            return tex
+        if not os.path.exists(path):
+            return None
+        try:
+            tex = Gdk.Texture.new_from_filename(path)
+            if len(self.thumb_cache) > 200:
+                self.thumb_cache.clear()
+            self.thumb_cache[path] = tex
+            return tex
+        except GLib.Error:
+            return None
 
-        while True:
-            row = self.listbox.get_row_at_index(0)
-            if row is None:
-                break
-            self.listbox.remove(row)
-
-        for idx, item in enumerate(self.entries):
-            row = self.build_row(item, idx)
-            self.listbox.append(row)
-
-        if self.entries:
-            target = min(max(0, preserve_index), len(self.entries) - 1)
-            row = self.listbox.get_row_at_index(target)
-            if row is not None:
-                self.listbox.select_row(row)
-        else:
-            self.update_preview(None)
-
-    def build_row(self, item: dict, idx: int) -> Gtk.ListBoxRow:
-        row = Gtk.ListBoxRow()
-        row.entry_data = item  # type: ignore[attr-defined]
-        row.entry_index = idx  # type: ignore[attr-defined]
-
+    def _setup_entry_row(self, _factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        row.set_child(box)
 
-        if item.get("thumb_path") and os.path.exists(item["thumb_path"]):
-            img = Gtk.Image.new_from_file(item["thumb_path"])
-            img.set_pixel_size(28)
-            box.append(img)
+        img = Gtk.Image()
+        img.set_pixel_size(28)
+        img.set_visible(False)
+        box.append(img)
 
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         vbox.set_hexpand(True)
         box.append(vbox)
 
-        title = Gtk.Label(label=item.get("preview") or "")
+        title = Gtk.Label()
         title.set_xalign(0.0)
         title.set_ellipsize(3)  # Pango.EllipsizeMode.END
         title.set_max_width_chars(42)
         vbox.append(title)
 
-        rel = format_relative_time(item.get("last_used_at", 0))
-        if item.get("is_expansion"):
-            sub_str = f"⚡ Auto-Paste · {item.get('trigger', '')}"
-        elif item.get("is_pinned"):
-            sub_str = f"📌 Pinned · {rel}"
-        else:
-            sub_str = rel
-        sub = Gtk.Label(label=sub_str)
+        sub = Gtk.Label()
         sub.set_xalign(0.0)
         sub.add_css_class("entry-subtext")
         vbox.append(sub)
 
-        # Right-click ONLY deletes this item (and nothing else)
         right_click = Gtk.GestureClick()
         right_click.set_button(3)
-        right_click.connect("pressed", self.on_row_right_click, item, idx)
-        row.add_controller(right_click)
+        right_click.connect("pressed", self.on_listview_right_click, list_item)
+        box.add_controller(right_click)
 
-        return row
+        list_item._ui = (img, title, sub)  # type: ignore[attr-defined]
+        list_item.set_child(box)
 
-    def on_row_selected(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
-        if row is None:
-            self.update_preview(None)
+    def _bind_entry_row(self, _factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
+        row_obj: ClipRowItem | None = list_item.get_item()
+        if row_obj is None:
             return
-        self.update_preview(getattr(row, "entry_data", None))
+        item = row_obj.data
+        img, title, sub = list_item._ui  # type: ignore[attr-defined]
 
-    def on_row_activated(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
-        item = getattr(row, "entry_data", None)
-        if item:
-            self.copy_and_close(item["id"])
+        thumb_path = item.get("thumb_path")
+        tex = self._get_cached_texture(thumb_path) if thumb_path else None
+        if tex is not None:
+            img.set_from_paintable(tex)
+            img.set_visible(True)
+        else:
+            img.set_visible(False)
 
-    def on_row_right_click(
+        title.set_text(item.get("preview") or "")
+        rel = format_relative_time(item.get("last_used_at", 0))
+        if item.get("is_expansion"):
+            sub.set_text(f"⚡ Auto-Paste · {item.get('trigger', '')}")
+        elif item.get("is_pinned"):
+            sub.set_text(f"📌 Pinned · {rel}")
+        else:
+            sub.set_text(rel)
+
+    def _setup_exp_row(self, _factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
+        lbl = Gtk.Label()
+        lbl.set_xalign(0.0)
+        lbl.set_ellipsize(3)
+
+        rc = Gtk.GestureClick()
+        rc.set_button(3)
+        rc.connect("pressed", self.on_exp_listview_right_click, list_item)
+        lbl.add_controller(rc)
+
+        list_item._lbl = lbl  # type: ignore[attr-defined]
+        list_item.set_child(lbl)
+
+    def _bind_exp_row(self, _factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
+        row_obj: ClipRowItem | None = list_item.get_item()
+        if row_obj is None:
+            return
+        exp = row_obj.data
+        rep = exp.get("replacement", "").replace("\r", " ").replace("\n", " ")
+        list_item._lbl.set_text(f"{exp.get('trigger', '')}   |   {rep}")  # type: ignore[attr-defined]
+
+    def refresh_entries(self, query: str, preserve_index: int = 0) -> None:
+        self.entries = fetch_entries(query, self.permanent_only)
+        items = [ClipRowItem(item, idx) for idx, item in enumerate(self.entries)]
+        self.list_store.splice(0, self.list_store.get_n_items(), items)
+
+        if self.entries:
+            target = min(max(0, preserve_index), len(self.entries) - 1)
+            self.selection_model.set_selected(target)
+            self.update_preview(self.entries[target])
+        else:
+            self.update_preview(None)
+
+    def on_listview_selection_changed(
+        self, model: Gtk.SingleSelection, _pos: int, _n_items: int
+    ) -> None:
+        obj: ClipRowItem | None = model.get_selected_item()
+        self.update_preview(obj.data if obj else None)
+
+    def on_listview_activate(self, _lv: Gtk.ListView, position: int) -> None:
+        obj: ClipRowItem | None = self.list_store.get_item(position)
+        if obj is not None:
+            self.selected_entry = obj.data
+            self.copy_and_close(obj.data["id"])
+
+    def on_listview_right_click(
         self,
         gesture: Gtk.GestureClick,
         _n_press: int,
         _x: float,
         _y: float,
-        item: dict,
-        idx: int,
+        list_item: Gtk.ListItem,
     ) -> None:
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        self.delete_entry(item["id"], idx)
+        obj: ClipRowItem | None = list_item.get_item()
+        if obj is not None:
+            self.delete_entry(obj.data["id"], obj.index)
 
     def update_preview(self, item: dict | None) -> None:
         self.selected_entry = item
@@ -704,8 +805,8 @@ class ProClipWindow(Gtk.ApplicationWindow):
             return
         entry_id = self.selected_entry["id"]
         is_pinned = self.selected_entry.get("is_pinned", False)
-        row = self.listbox.get_selected_row()
-        idx = row.get_index() if row else 0
+        pos = self.selection_model.get_selected()
+        idx = 0 if pos == Gtk.INVALID_LIST_POSITION else pos
 
         cmd = "unpin" if is_pinned else "pin"
         resp = ipc_call({"cmd": cmd, "id": entry_id})
@@ -720,6 +821,14 @@ class ProClipWindow(Gtk.ApplicationWindow):
         if resp.get("type") == "error":
             cli_fallback(["delete", str(entry_id)])
         self.refresh_entries(self.search_entry.get_text(), preserve_index=preserve_index)
+
+    def _cancel_blur_timers(self) -> None:
+        if self._handoff_timer_id is not None:
+            GLib.source_remove(self._handoff_timer_id)
+            self._handoff_timer_id = None
+        if self._arm_timer_id is not None:
+            GLib.source_remove(self._arm_timer_id)
+            self._arm_timer_id = None
 
     def on_window_focus_enter(self, _ctrl: Gtk.EventControllerFocus) -> None:
         self._mark_focused()
@@ -744,28 +853,63 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self._was_focused = True
         if self.uses_layer_shell and not self._handoff_done:
             self._handoff_done = True
-            # Keep EXCLUSIVE briefly so the compositor grants initial keyboard focus,
-            # then switch to ON_DEMAND so clicking elsewhere transfers focus naturally
-            # without eating or disturbing the pointer click.
-            GLib.timeout_add(60, self._handoff_to_on_demand)
+            self._handoff_timer_id = GLib.timeout_add(60, self._handoff_to_on_demand)
 
     def _handoff_to_on_demand(self) -> bool:
+        self._handoff_timer_id = None
         if self.uses_layer_shell:
             Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.ON_DEMAND)
-        GLib.timeout_add(50, self._arm_close_on_blur)
+        self._arm_timer_id = GLib.timeout_add(50, self._arm_close_on_blur)
         return False
 
     def _arm_close_on_blur(self) -> bool:
+        self._arm_timer_id = None
         still_focused = self.is_active() or self.focus_ctrl.contains_focus()
         if still_focused:
             self._close_on_blur = True
         elif self.uses_layer_shell:
-            # Compositor dropped focus on ON_DEMAND without user click; keep EXCLUSIVE
-            # instead of closing unexpectedly on startup.
             Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.EXCLUSIVE)
         return False
 
+    def handle_service_command(self, cmd: str) -> bool:
+        if cmd == "quit":
+            cleanup_ui_socket()
+            app = self.get_application()
+            if app is not None:
+                app.quit()
+            return False
+
+        want_mode = "pinned" if cmd == "toggle:pinned" else "history"
+        if self.get_visible() and self.view_mode == want_mode:
+            self.close_cleanly()
+            return False
+
+        self._cancel_blur_timers()
+        self._was_focused = False
+        self._handoff_done = False
+        self._close_on_blur = not self.uses_layer_shell
+        if self.uses_layer_shell:
+            Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.EXCLUSIVE)
+
+        if self.search_entry.get_text():
+            self.search_entry.set_text("")
+        self.switch_mode(want_mode)
+        self.present()
+        self.search_entry.grab_focus()
+        return False
+
     def close_cleanly(self) -> None:
+        self._cancel_blur_timers()
+        if self.search_timeout_id is not None:
+            GLib.source_remove(self.search_timeout_id)
+            self.search_timeout_id = None
+
+        if self.service_mode:
+            self._was_focused = False
+            self._close_on_blur = False
+            self.set_visible(False)
+            return
+
         cleanup_pid_file()
         app = self.get_application()
         if app is not None:
@@ -820,32 +964,13 @@ class ProClipWindow(Gtk.ApplicationWindow):
             except json.JSONDecodeError:
                 self.expansions = []
 
-        while True:
-            row = self.exp_listbox.get_row_at_index(0)
-            if row is None:
-                break
-            self.exp_listbox.remove(row)
-
-        for idx, exp in enumerate(self.expansions):
-            row = Gtk.ListBoxRow()
-            row.exp_data = exp  # type: ignore[attr-defined]
-            rep = exp.get("replacement", "").replace("\r", " ").replace("\n", " ")
-            lbl = Gtk.Label(label=f"{exp.get('trigger', '')}   |   {rep}")
-            lbl.set_xalign(0.0)
-            lbl.set_ellipsize(3)
-            row.set_child(lbl)
-
-            rc = Gtk.GestureClick()
-            rc.set_button(3)
-            rc.connect("pressed", self.on_exp_right_click, exp, idx)
-            row.add_controller(rc)
-            self.exp_listbox.append(row)
+        items = [ClipRowItem(exp, idx) for idx, exp in enumerate(self.expansions)]
+        self.exp_store.splice(0, self.exp_store.get_n_items(), items)
 
         if self.expansions:
             target = min(max(0, preserve_index), len(self.expansions) - 1)
-            row = self.exp_listbox.get_row_at_index(target)
-            if row is not None:
-                self.exp_listbox.select_row(row)
+            self.exp_selection.set_selected(target)
+            self.selected_expansion = self.expansions[target]
         else:
             self.selected_expansion = None
 
@@ -890,25 +1015,29 @@ class ProClipWindow(Gtk.ApplicationWindow):
             cli_fallback(["expand", "trigger", trigger, "--paste"])
         self.close_cleanly()
 
-    def on_exp_row_selected(self, _lb: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
-        self.selected_expansion = getattr(row, "exp_data", None) if row else None
+    def on_exp_selection_changed(
+        self, model: Gtk.SingleSelection, _pos: int, _n_items: int
+    ) -> None:
+        obj: ClipRowItem | None = model.get_selected_item()
+        self.selected_expansion = obj.data if obj else None
 
-    def on_exp_row_activated(self, _lb: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
-        exp = getattr(row, "exp_data", None)
-        if exp:
-            self.trigger_expansion_and_close(exp["trigger"])
+    def on_exp_listview_activate(self, _lv: Gtk.ListView, position: int) -> None:
+        obj: ClipRowItem | None = self.exp_store.get_item(position)
+        if obj is not None:
+            self.trigger_expansion_and_close(obj.data["trigger"])
 
-    def on_exp_right_click(
+    def on_exp_listview_right_click(
         self,
         gesture: Gtk.GestureClick,
         _n_press: int,
         _x: float,
         _y: float,
-        exp: dict,
-        idx: int,
+        list_item: Gtk.ListItem,
     ) -> None:
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        self.delete_expansion(exp["trigger"], idx)
+        obj: ClipRowItem | None = list_item.get_item()
+        if obj is not None:
+            self.delete_expansion(obj.data["trigger"], obj.index)
 
     def copy_and_close(self, entry_id: int) -> None:
         item = self.selected_entry
@@ -921,17 +1050,28 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.close_cleanly()
 
     def move_selection(self, delta: int) -> None:
-        if not self.entries:
+        total = self.list_store.get_n_items()
+        if total <= 0:
             return
-        row = self.listbox.get_selected_row()
-        cur = row.get_index() if row else 0
-        nxt = max(0, min(len(self.entries) - 1, cur + delta))
-        target_row = self.listbox.get_row_at_index(nxt)
-        if target_row is not None:
-            self.listbox.select_row(target_row)
-            target_row.grab_focus()
-            self.search_entry.grab_focus()
-            self.search_entry.set_position(-1)
+        cur = self.selection_model.get_selected()
+        if cur == Gtk.INVALID_LIST_POSITION:
+            cur = 0
+        nxt = max(0, min(total - 1, cur + delta))
+        self.selection_model.set_selected(nxt)
+        self.listview.scroll_to(nxt, Gtk.ListScrollFlags.NONE, None)
+        self.search_entry.grab_focus()
+        self.search_entry.set_position(-1)
+
+    def _move_exp_selection(self, delta: int) -> None:
+        total = self.exp_store.get_n_items()
+        if total <= 0:
+            return
+        cur = self.exp_selection.get_selected()
+        if cur == Gtk.INVALID_LIST_POSITION:
+            cur = 0
+        nxt = max(0, min(total - 1, cur + delta))
+        self.exp_selection.set_selected(nxt)
+        self.exp_listview.scroll_to(nxt, Gtk.ListScrollFlags.NONE, None)
 
     def on_key_pressed(
         self,
@@ -958,15 +1098,15 @@ class ProClipWindow(Gtk.ApplicationWindow):
                 self.exp_val_entry.get_first_child(),
             )
             if keyval == Gdk.KEY_Down:
-                self._move_listbox(self.exp_listbox, len(self.expansions), 1)
+                self._move_exp_selection(1)
                 return True
             if keyval == Gdk.KEY_Up:
-                self._move_listbox(self.exp_listbox, len(self.expansions), -1)
+                self._move_exp_selection(-1)
                 return True
             if keyval == Gdk.KEY_Delete and not in_inputs:
                 if self.selected_expansion:
-                    row = self.exp_listbox.get_selected_row()
-                    idx = row.get_index() if row else 0
+                    pos = self.exp_selection.get_selected()
+                    idx = 0 if pos == Gtk.INVALID_LIST_POSITION else pos
                     self.delete_expansion(self.selected_expansion["trigger"], idx)
                 return True
             if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not in_inputs:
@@ -990,8 +1130,8 @@ class ProClipWindow(Gtk.ApplicationWindow):
 
         if keyval == Gdk.KEY_Delete:
             if self.selected_entry:
-                row = self.listbox.get_selected_row()
-                idx = row.get_index() if row else 0
+                pos = self.selection_model.get_selected()
+                idx = 0 if pos == Gtk.INVALID_LIST_POSITION else pos
                 self.delete_entry(self.selected_entry["id"], idx)
             return True
 
@@ -1001,16 +1141,31 @@ class ProClipWindow(Gtk.ApplicationWindow):
 
         return False
 
-    def _move_listbox(self, listbox: Gtk.ListBox, total: int, delta: int) -> None:
-        if total <= 0:
-            return
-        row = listbox.get_selected_row()
-        cur = row.get_index() if row else 0
-        nxt = max(0, min(total - 1, cur + delta))
-        target_row = listbox.get_row_at_index(nxt)
-        if target_row is not None:
-            listbox.select_row(target_row)
-            target_row.grab_focus()
+
+def _start_ui_socket_server(win: ProClipWindow) -> None:
+    sock_file = ui_socket_path()
+    cleanup_ui_socket()
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_file)
+    os.chmod(sock_file, 0o600)
+    srv.listen(8)
+
+    def serve() -> None:
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                break
+            with conn:
+                try:
+                    data = conn.recv(256).decode("utf-8", errors="replace").strip()
+                except OSError:
+                    data = ""
+            if data:
+                GLib.idle_add(win.handle_service_command, data)
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
 
 
 def main() -> int:
@@ -1020,25 +1175,45 @@ def main() -> int:
         action="store_true",
         help="Show only permanently pinned snippets (SUPER+SHIFT+V)",
     )
+    parser.add_argument(
+        "--service",
+        action="store_true",
+        help="Run resident in the background for zero cold-start toggles",
+    )
     args, unknown = parser.parse_known_args()
 
-    if toggle_existing_instance():
+    if not args.service and toggle_existing_instance():
         return 0
 
-    signal.signal(signal.SIGTERM, lambda *_: (cleanup_pid_file(), sys.exit(0)))
-    signal.signal(signal.SIGINT, lambda *_: (cleanup_pid_file(), sys.exit(0)))
-
-    app = Gtk.Application(application_id="io.proclip.ui")
+    if args.service:
+        signal.signal(signal.SIGTERM, lambda *_: (cleanup_ui_socket(), sys.exit(0)))
+        signal.signal(signal.SIGINT, lambda *_: (cleanup_ui_socket(), sys.exit(0)))
+        app = Gtk.Application(
+            application_id="io.proclip.ui.service",
+            flags=Gio.ApplicationFlags.NON_UNIQUE,
+        )
+    else:
+        signal.signal(signal.SIGTERM, lambda *_: (cleanup_pid_file(), sys.exit(0)))
+        signal.signal(signal.SIGINT, lambda *_: (cleanup_pid_file(), sys.exit(0)))
+        app = Gtk.Application(application_id="io.proclip.ui")
 
     def on_activate(gtk_app: Gtk.Application) -> None:
-        win = ProClipWindow(gtk_app, permanent_only=args.permanent)
-        win.present()
+        if args.service:
+            gtk_app.hold()
+            win = ProClipWindow(gtk_app, permanent_only=False, service_mode=True)
+            _start_ui_socket_server(win)
+        else:
+            win = ProClipWindow(gtk_app, permanent_only=args.permanent, service_mode=False)
+            win.present()
 
     app.connect("activate", on_activate)
     try:
         return app.run([sys.argv[0], *unknown])
     finally:
-        cleanup_pid_file()
+        if args.service:
+            cleanup_ui_socket()
+        else:
+            cleanup_pid_file()
 
 
 if __name__ == "__main__":

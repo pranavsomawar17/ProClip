@@ -55,13 +55,25 @@ else
     warn "GTK4/Gtk4LayerShell Python bindings not found; skipping proclip-ui (CLI & Rofi/Walker still work)."
 fi
 
-# Install systemd user service
+# Install systemd user services
 if command -v systemctl >/dev/null 2>&1; then
     mkdir -p "$SYSTEMD_DIR"
     cp "$REPO_DIR/contrib/proclipd.service" "$SYSTEMD_DIR/proclipd.service"
+    if [ -x "$BIN_DIR/proclip-ui" ]; then
+        cp "$REPO_DIR/contrib/proclip-ui.service" "$SYSTEMD_DIR/proclip-ui.service"
+    fi
     systemctl --user daemon-reload
     systemctl --user enable --now proclipd.service
     info "proclipd.service enabled and started."
+    if [ -f "$SYSTEMD_DIR/proclip-ui.service" ]; then
+        systemctl --user enable proclip-ui.service >/dev/null 2>&1 || true
+        if systemctl --user is-active --quiet proclip-ui.service 2>/dev/null; then
+            systemctl --user restart proclip-ui.service
+        elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+            systemctl --user start proclip-ui.service || true
+        fi
+        info "proclip-ui.service configured for instant popup toggles."
+    fi
 fi
 
 # Install Walker/Elephant menus if Elephant is configured

@@ -22,6 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::panic::catch_unwind;
 use std::path::PathBuf;
 use std::ptr::null_mut;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 // ── hotkey & timer IDs ──────────────────────────────────────────────────────
@@ -360,6 +361,7 @@ struct AppState {
     current_is_pinned: bool,
     preview_frames: Vec<DecodedFrame>,
     preview_frame_idx: usize,
+    preview_seq: usize,
     pending_media: Option<(String, String)>,
     loaded_mode: Option<ViewMode>,
     dirty_history: bool,
@@ -385,6 +387,8 @@ thread_local! {
     static ORIG_EXP_VAL_PROC: Cell<Option<WNDPROC>> = const { Cell::new(None) };
     static ORIG_IMG_PROC: Cell<Option<WNDPROC>> = const { Cell::new(None) };
 }
+
+static PREVIEW_RESULT: Mutex<Option<(usize, Vec<DecodedFrame>)>> = Mutex::new(None);
 
 // ── diagnostics & panic helpers ─────────────────────────────────────────────
 fn log_msg(msg: &str) {
@@ -743,6 +747,7 @@ pub fn run() -> anyhow::Result<()> {
                 current_is_pinned: false,
                 preview_frames: Vec::new(),
                 preview_frame_idx: 0,
+                preview_seq: 0,
                 pending_media: None,
                 loaded_mode: None,
                 dirty_history: true,
@@ -1133,6 +1138,10 @@ unsafe fn wnd_proc_inner(
         }
         WM_APP_SHOW => {
             open_view(ViewMode::History, false);
+            0
+        }
+        WM_APP_PREVIEW_READY => {
+            on_preview_ready(hwnd, wparam);
             0
         }
         WM_ACTIVATE => {
@@ -2283,6 +2292,7 @@ unsafe fn update_preview() {
         let st = guard.as_mut()?;
         st.preview_frames.clear();
         st.preview_frame_idx = 0;
+        st.preview_seq = st.preview_seq.wrapping_add(1);
         st.pending_media = None;
 
         if idx < 0 || (idx as usize) >= st.rows.len() {
@@ -2372,7 +2382,10 @@ unsafe fn update_preview() {
                 InvalidateRect(ui.hwnd_img_preview, null_ptr(), 1);
                 SetTimer(ui.hwnd_main, TIMER_PREVIEW_FULL, 80, None);
             } else {
-                load_full_media_preview(&ui, &mime, &blob_path);
+                let seq = STATE
+                    .with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| st.preview_seq)))
+                    .unwrap_or(0);
+                spawn_media_decode(&ui, seq, mime, blob_path);
             }
         }
     }
@@ -2388,48 +2401,71 @@ unsafe fn on_preview_full_timer(hwnd_main: HWND) {
         return;
     }
     let pending = STATE.with(|s| {
-        s.try_borrow_mut()
-            .ok()
-            .and_then(|mut g| g.as_mut().and_then(|st| st.pending_media.take()))
+        let Ok(mut guard) = s.try_borrow_mut() else { return None };
+        let st = guard.as_mut()?;
+        st.pending_media.take().map(|(m, p)| (st.preview_seq, m, p))
     });
-    if let Some((mime, blob_path)) = pending {
-        load_full_media_preview(&ui, &mime, &blob_path);
+    if let Some((seq, mime, blob_path)) = pending {
+        spawn_media_decode(&ui, seq, mime, blob_path);
     }
 }
 
-unsafe fn load_full_media_preview(ui: &UiHandles, mime: &str, blob_path: &str) {
-    let decoded = std::fs::read(blob_path).ok().and_then(|bytes| {
-        decode_preview_frames(
-            &bytes,
-            mime,
-            ui.preview_w.max(64) as u32,
-            ui.preview_h.max(64) as u32,
-        )
+unsafe fn spawn_media_decode(ui: &UiHandles, seq: usize, mime: String, blob_path: String) {
+    let max_w = ui.preview_w.max(64) as u32;
+    let max_h = ui.preview_h.max(64) as u32;
+    let hwnd_addr = ui.hwnd_main as usize;
+
+    std::thread::spawn(move || {
+        let decoded = std::fs::read(&blob_path).ok().and_then(|bytes| {
+            decode_preview_frames(&bytes, &mime, max_w, max_h)
+        });
+        if let Some(frames) = decoded {
+            if let Ok(mut slot) = PREVIEW_RESULT.lock() {
+                *slot = Some((seq, frames));
+            }
+            PostMessageW(hwnd_addr as HWND, WM_APP_PREVIEW_READY, seq as WPARAM, 0);
+        }
     });
-    if let Some(frames) = decoded {
-        let first_delay = if frames.len() > 1 {
-            Some(frames[0].delay_ms.max(20))
+}
+
+unsafe fn on_preview_ready(hwnd_main: HWND, seq: usize) {
+    let Some(ui) = UI.get() else { return };
+    if IsWindowVisible(hwnd_main) == 0
+        || !matches!(VIEW.get(), ViewMode::History | ViewMode::Pinned)
+    {
+        return;
+    }
+    let result = PREVIEW_RESULT.lock().ok().and_then(|mut s| {
+        if s.as_ref().map(|(id, _)| *id) == Some(seq) {
+            s.take().map(|(_, frames)| frames)
         } else {
             None
-        };
-        let _ = STATE.with(|s| {
-            if let Ok(mut guard) = s.try_borrow_mut() {
-                if let Some(ref mut st) = *guard {
-                    st.preview_frames = frames;
-                    st.preview_frame_idx = 0;
-                }
-            }
-        });
+        }
+    });
+    let Some(frames) = result else { return };
+
+    let first_delay = if frames.len() > 1 {
+        Some(frames[0].delay_ms.max(20))
+    } else {
+        None
+    };
+    let applied = STATE.with(|s| {
+        let Ok(mut guard) = s.try_borrow_mut() else { return false };
+        let Some(ref mut st) = *guard else { return false };
+        if st.preview_seq != seq {
+            return false;
+        }
+        st.preview_frames = frames;
+        st.preview_frame_idx = 0;
+        true
+    });
+    if applied {
         ShowWindow(ui.hwnd_preview, SW_HIDE);
         ShowWindow(ui.hwnd_img_preview, SW_SHOW);
         InvalidateRect(ui.hwnd_img_preview, null_ptr(), 1);
         if let Some(delay) = first_delay {
             SetTimer(ui.hwnd_main, TIMER_GIF_FRAME, delay, None);
         }
-    } else {
-        ShowWindow(ui.hwnd_img_preview, SW_HIDE);
-        ShowWindow(ui.hwnd_preview, SW_SHOW);
-        SetWindowTextW(ui.hwnd_preview, to_wide("[Image preview unavailable]").as_ptr());
     }
 }
 
