@@ -63,13 +63,14 @@ if command -v systemctl >/dev/null 2>&1; then
         cp "$REPO_DIR/contrib/proclip-ui.service" "$SYSTEMD_DIR/proclip-ui.service"
     fi
     systemctl --user daemon-reload
-    systemctl --user enable --now proclipd.service
+    systemctl --user reenable proclipd.service >/dev/null 2>&1 || systemctl --user enable proclipd.service
+    systemctl --user restart proclipd.service || systemctl --user start proclipd.service
     info "proclipd.service enabled and started."
     if [ -f "$SYSTEMD_DIR/proclip-ui.service" ]; then
-        systemctl --user enable proclip-ui.service >/dev/null 2>&1 || true
+        systemctl --user reenable proclip-ui.service >/dev/null 2>&1 || systemctl --user enable proclip-ui.service >/dev/null 2>&1 || true
         if systemctl --user is-active --quiet proclip-ui.service 2>/dev/null; then
             systemctl --user restart proclip-ui.service
-        elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        elif [ -n "${WAYLAND_DISPLAY:-}" ] || compgen -G "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/wayland-[0-9]*" >/dev/null; then
             systemctl --user start proclip-ui.service || true
         fi
         info "proclip-ui.service configured for instant popup toggles."
