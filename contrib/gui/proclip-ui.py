@@ -1223,39 +1223,54 @@ def main() -> int:
     if not args.service and toggle_existing_instance():
         return 0
 
+    owns_socket = False
+
+    def _cleanup() -> None:
+        if owns_socket:
+            cleanup_ui_socket()
+        cleanup_pid_file()
+
     if args.service:
         if _is_ui_service_alive():
             return 0
         if not _ensure_wayland_display():
             return 1
-        signal.signal(signal.SIGTERM, lambda *_: (cleanup_ui_socket(), sys.exit(0)))
-        signal.signal(signal.SIGINT, lambda *_: (cleanup_ui_socket(), sys.exit(0)))
+        signal.signal(signal.SIGTERM, lambda *_: (_cleanup(), sys.exit(0)))
+        signal.signal(signal.SIGINT, lambda *_: (_cleanup(), sys.exit(0)))
         app = Gtk.Application(
             application_id="io.proclip.ui.service",
             flags=Gio.ApplicationFlags.NON_UNIQUE,
         )
     else:
-        signal.signal(signal.SIGTERM, lambda *_: (cleanup_pid_file(), sys.exit(0)))
-        signal.signal(signal.SIGINT, lambda *_: (cleanup_pid_file(), sys.exit(0)))
-        app = Gtk.Application(application_id="io.proclip.ui")
+        signal.signal(signal.SIGTERM, lambda *_: (_cleanup(), sys.exit(0)))
+        signal.signal(signal.SIGINT, lambda *_: (_cleanup(), sys.exit(0)))
+        app = Gtk.Application(
+            application_id="io.proclip.ui",
+            flags=Gio.ApplicationFlags.NON_UNIQUE,
+        )
 
     def on_activate(gtk_app: Gtk.Application) -> None:
+        nonlocal owns_socket
         if args.service:
-            gtk_app.hold()
             win = ProClipWindow(gtk_app, permanent_only=False, service_mode=True)
-            _start_ui_socket_server(win)
+            if _start_ui_socket_server(win):
+                owns_socket = True
+                gtk_app.hold()
         else:
             win = ProClipWindow(gtk_app, permanent_only=args.permanent, service_mode=False)
+            if _start_ui_socket_server(win):
+                owns_socket = True
+                win.service_mode = True
+                gtk_app.hold()
+                cleanup_pid_file()
             win.present()
+            win.search_entry.grab_focus()
 
     app.connect("activate", on_activate)
     try:
         return app.run([sys.argv[0], *unknown])
     finally:
-        if args.service:
-            cleanup_ui_socket()
-        else:
-            cleanup_pid_file()
+        _cleanup()
 
 
 if __name__ == "__main__":
