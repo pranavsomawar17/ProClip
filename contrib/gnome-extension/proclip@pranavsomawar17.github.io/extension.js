@@ -557,6 +557,22 @@ class ProClipOverlay extends St.Widget {
             this._grab = Main.pushModal(this);
 
         this.switchMode(mode);
+
+        // Ensure whatever is currently on the clipboard is captured immediately
+        St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, async (_cb, text) => {
+            if (!text)
+                return;
+            if (this._entries.length > 0 && this._entries[0].preview === text.replace(/\s+/g, ' ').slice(0, 120))
+                return;
+            const bytes = new TextEncoder().encode(text);
+            await ipcRequest({
+                cmd: 'ingest',
+                mime_type: 'text/plain;charset=utf-8',
+                payload: Array.from(bytes),
+            });
+            if (this.visible && this._viewMode !== 'expand')
+                this._refreshEntries(this._selectedIndex);
+        });
     }
 
     close() {
@@ -1036,11 +1052,10 @@ class ProClipIndicator extends PanelMenu.Button {
             if (GLib.get_monotonic_time() < this._ignoreClipboardUntil)
                 return;
 
-            const mimes = selection.get_mimetypes(Meta.SelectionType.SELECTION_CLIPBOARD);
-            if (!mimes || mimes.length === 0)
-                return;
+            const mimes = selection.get_mimetypes(Meta.SelectionType.SELECTION_CLIPBOARD) || [];
+            const hasTextMime = TEXT_MIMES.some(m => mimes.includes(m));
 
-            if (this._settings.get_boolean('capture-images')) {
+            if (this._settings.get_boolean('capture-images') && !hasTextMime) {
                 const imgMime = IMAGE_MIMES.find(m => mimes.includes(m));
                 if (imgMime) {
                     const out = Gio.MemoryOutputStream.new_resizable();
@@ -1070,18 +1085,16 @@ class ProClipIndicator extends PanelMenu.Button {
                 }
             }
 
-            if (TEXT_MIMES.some(m => mimes.includes(m))) {
-                St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_cb, text) => {
-                    if (!text)
-                        return;
-                    const bytes = new TextEncoder().encode(text);
-                    ipcRequest({
-                        cmd: 'ingest',
-                        mime_type: 'text/plain;charset=utf-8',
-                        payload: Array.from(bytes),
-                    });
+            St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_cb, text) => {
+                if (!text)
+                    return;
+                const bytes = new TextEncoder().encode(text);
+                ipcRequest({
+                    cmd: 'ingest',
+                    mime_type: 'text/plain;charset=utf-8',
+                    payload: Array.from(bytes),
                 });
-            }
+            });
         });
     }
 
