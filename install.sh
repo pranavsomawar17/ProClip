@@ -77,6 +77,23 @@ if command -v systemctl >/dev/null 2>&1; then
     fi
 fi
 
+# Install GNOME Shell extension if gnome-shell is installed
+GNOME_EXT_SRC="$REPO_DIR/contrib/gnome-extension/proclip@pranavsomawar17.github.io"
+GNOME_EXT_DEST="${HOME}/.local/share/gnome-shell/extensions/proclip@pranavsomawar17.github.io"
+if command -v gnome-shell >/dev/null 2>&1 && [ -d "$GNOME_EXT_SRC" ]; then
+    info "GNOME Shell detected; installing ProClip GNOME extension..."
+    mkdir -p "$GNOME_EXT_DEST/schemas"
+    cp "$GNOME_EXT_SRC/metadata.json" "$GNOME_EXT_SRC/extension.js" "$GNOME_EXT_SRC/prefs.js" "$GNOME_EXT_SRC/stylesheet.css" "$GNOME_EXT_DEST/"
+    cp "$GNOME_EXT_SRC/schemas/"*.gschema.xml "$GNOME_EXT_DEST/schemas/"
+    if command -v glib-compile-schemas >/dev/null 2>&1; then
+        glib-compile-schemas "$GNOME_EXT_DEST/schemas"
+    fi
+    if command -v gnome-extensions >/dev/null 2>&1; then
+        gnome-extensions enable proclip@pranavsomawar17.github.io >/dev/null 2>&1 || true
+    fi
+    info "Installed GNOME extension to $GNOME_EXT_DEST (log out/in on Wayland if newly added)."
+fi
+
 # Install Walker/Elephant menus if Elephant is configured
 if [ -d "$ELEPHANT_DIR" ]; then
     cp "$REPO_DIR/contrib/elephant/proclip.lua" "$ELEPHANT_DIR/"

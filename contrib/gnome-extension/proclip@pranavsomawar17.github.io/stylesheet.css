@@ -1,0 +1,109 @@
+.proclip-popup-box {
+    width: 460px;
+    padding: 8px 10px;
+    spacing: 8px;
+}
+
+.proclip-tabs-row {
+    spacing: 6px;
+}
+
+.proclip-tab-btn {
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-weight: bold;
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.proclip-tab-btn:hover {
+    background-color: rgba(255, 255, 255, 0.15);
+}
+
+.proclip-tab-btn.active {
+    background-color: rgba(0, 0, 0, 0.45);
+    border: 2px solid rgba(0, 0, 0, 0.75);
+}
+
+.proclip-icon-btn {
+    padding: 6px 8px;
+    border-radius: 8px;
+    background-color: rgba(255, 255, 255, 0.06);
+}
+
+.proclip-icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.proclip-search-entry {
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+
+.proclip-expand-form {
+    spacing: 6px;
+}
+
+.proclip-expand-key {
+    width: 130px;
+    border-radius: 8px;
+    padding: 6px 8px;
+}
+
+.proclip-expand-val {
+    border-radius: 8px;
+    padding: 6px 8px;
+}
+
+.proclip-scroll {
+    max-height: 360px;
+}
+
+.proclip-list {
+    spacing: 4px;
+}
+
+.proclip-row {
+    padding: 7px 9px;
+    border-radius: 8px;
+    spacing: 8px;
+    background-color: rgba(255, 255, 255, 0.04);
+}
+
+.proclip-row:hover,
+.proclip-row.selected {
+    background-color: rgba(126, 156, 216, 0.28);
+}
+
+.proclip-row-title {
+    font-size: 13px;
+}
+
+.proclip-row-sub {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.65);
+}
+
+.proclip-row-action {
+    padding: 4px 6px;
+    border-radius: 6px;
+}
+
+.proclip-row-action:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.proclip-row-action.pinned {
+    background-color: rgba(126, 156, 216, 0.35);
+}
+
+.proclip-empty-label {
+    padding: 18px 8px;
+    color: rgba(255, 255, 255, 0.65);
+    text-align: center;
+}
+
+.proclip-footer-hint {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.55);
+}
