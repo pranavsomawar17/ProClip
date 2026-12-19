@@ -693,8 +693,45 @@ class ProClipIndicator extends PanelMenu.Button {
 });
 
 export default class ProClipExtension extends Extension {
+    _releaseConflictingKeybinding() {
+        try {
+            const historyKeys = this._settings.get_strv('toggle-history-shortcut');
+            if (!historyKeys.includes('<Super>v'))
+                return;
+            const shellSettings = new Gio.Settings({
+                schema_id: 'org.gnome.shell.keybindings',
+            });
+            const current = shellSettings.get_strv('toggle-message-tray');
+            if (current.includes('<Super>v')) {
+                this._savedTrayShortcuts = current;
+                shellSettings.set_strv(
+                    'toggle-message-tray',
+                    current.filter(k => k !== '<Super>v')
+                );
+            }
+        } catch (e) {
+            console.error(`ProClip shortcut conflict check failed: ${e.message}`);
+        }
+    }
+
+    _restoreConflictingKeybinding() {
+        if (!this._savedTrayShortcuts)
+            return;
+        try {
+            const shellSettings = new Gio.Settings({
+                schema_id: 'org.gnome.shell.keybindings',
+            });
+            shellSettings.set_strv('toggle-message-tray', this._savedTrayShortcuts);
+        } catch (_e) {
+        }
+        this._savedTrayShortcuts = null;
+    }
+
     enable() {
         this._settings = this.getSettings();
+        this._savedTrayShortcuts = null;
+        this._releaseConflictingKeybinding();
+
         this._indicator = new ProClipIndicator(this);
         Main.panel.addToStatusArea(this.uuid, this._indicator);
 
@@ -718,6 +755,7 @@ export default class ProClipExtension extends Extension {
     disable() {
         Main.wm.removeKeybinding('toggle-history-shortcut');
         Main.wm.removeKeybinding('toggle-pinned-shortcut');
+        this._restoreConflictingKeybinding();
         if (this._indicator) {
             this._indicator.destroy();
             this._indicator = null;
