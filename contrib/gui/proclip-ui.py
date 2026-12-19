@@ -11,7 +11,6 @@ Features:
 - Click outside closes without disturbing external clicks.
 """
 
-import argparse
 import os
 import socket
 import sys
@@ -27,7 +26,7 @@ def ui_socket_path() -> str:
 
 def _try_trigger_service() -> bool:
     """Fast-path: toggle resident `--service` before importing gi/GTK4."""
-    if "--service" in sys.argv:
+    if len(sys.argv) > 1 and "--service" in sys.argv:
         return False
     sock_file = ui_socket_path()
     if not os.path.exists(sock_file):
@@ -35,7 +34,7 @@ def _try_trigger_service() -> bool:
     cmd = "toggle:pinned\n" if "--permanent" in sys.argv else "toggle:history\n"
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(0.5)
+            s.settimeout(0.25)
             s.connect(sock_file)
             s.sendall(cmd.encode("utf-8"))
         return True
@@ -46,6 +45,7 @@ def _try_trigger_service() -> bool:
 if __name__ == "__main__" and _try_trigger_service():
     raise SystemExit(0)
 
+import argparse  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
 import signal  # noqa: E402
