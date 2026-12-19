@@ -485,8 +485,21 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.add_controller(self.focus_ctrl)
         self.connect("notify::is-active", self.on_active_changed)
 
-        if not service_mode:
+        if service_mode:
+            GLib.idle_add(self._prewarm_cache)
+        else:
             self.switch_mode("pinned" if permanent_only else "history")
+
+    def _prewarm_cache(self) -> bool:
+        """Pre-populate initial history list and top thumbnails while hidden in --service mode."""
+        if self.get_visible():
+            return False
+        self.switch_mode("history")
+        for item in self.entries[:10]:
+            tp = item.get("thumb_path")
+            if tp:
+                self._get_cached_texture(tp)
+        return False
 
     def apply_css(self) -> None:
         # === Theme & Colors ===
