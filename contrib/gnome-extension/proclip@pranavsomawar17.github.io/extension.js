@@ -45,14 +45,143 @@ function formatRelativeTime(ms) {
     return `${Math.floor(diff / 86400)}d ago`;
 }
 
-function ipcRequest(payload) {
-    return new Promise(resolve => {
-        const sockPath = getSocketPath();
-        if (!GLib.file_test(sockPath, GLib.FileTest.EXISTS)) {
-            resolve({type: 'error', message: 'proclipd socket not found'});
-            return;
-        }
+class LocalStore {
+    constructor() {
+        const dir = GLib.build_filenamev([GLib.get_user_data_dir(), 'proclip']);
+        GLib.mkdir_with_parents(dir, 0o700);
+        this._path = GLib.build_filenamev([dir, 'gnome-store.json']);
+        this._data = {nextId: 1, entries: [], expansions: []};
+        this._load();
+    }
 
+    _load() {
+        try {
+            if (!GLib.file_test(this._path, GLib.FileTest.EXISTS))
+                return;
+            const [ok, bytes] = GLib.file_get_contents(this._path);
+            if (ok) {
+                const parsed = JSON.parse(new TextDecoder().decode(bytes));
+                if (parsed && Array.isArray(parsed.entries)) {
+                    this._data = {
+                        nextId: parsed.nextId || 1,
+                        entries: parsed.entries,
+                        expansions: Array.isArray(parsed.expansions) ? parsed.expansions : [],
+                    };
+                }
+            }
+        } catch (_e) {
+        }
+    }
+
+    _save() {
+        try {
+            GLib.file_set_contents(this._path, JSON.stringify(this._data));
+        } catch (_e) {
+        }
+    }
+
+    handle(req) {
+        const now = Date.now();
+        switch (req.cmd) {
+        case 'ingest': {
+            const text = req.payload
+                ? new TextDecoder().decode(new Uint8Array(req.payload))
+                : '';
+            if (!text)
+                return {type: 'ok'};
+            const existing = this._data.entries.find(e => e.text_content === text);
+            if (existing) {
+                existing.last_used_at = now;
+            } else {
+                this._data.entries.unshift({
+                    id: this._data.nextId++,
+                    kind: 'text',
+                    mime_type: req.mime_type || 'text/plain;charset=utf-8',
+                    preview: text.replace(/\s+/g, ' ').slice(0, 120),
+                    text_content: text,
+                    byte_size: text.length,
+                    is_pinned: false,
+                    last_used_at: now,
+                });
+                if (this._data.entries.length > 200) {
+                    const pinned = this._data.entries.filter(e => e.is_pinned);
+                    const unpinned = this._data.entries.filter(e => !e.is_pinned).slice(0, 200);
+                    this._data.entries = [...pinned, ...unpinned];
+                }
+            }
+            this._data.entries.sort((a, b) => b.last_used_at - a.last_used_at);
+            this._save();
+            return {type: 'ok'};
+        }
+        case 'list': {
+            let list = this._data.entries;
+            if (req.pinned === true)
+                list = list.filter(e => e.is_pinned);
+            return {type: 'summaries', entries: list.slice(0, req.limit || 50)};
+        }
+        case 'search': {
+            const q = (req.query || '').toLowerCase();
+            let list = this._data.entries.filter(e =>
+                (e.text_content || e.preview || '').toLowerCase().includes(q)
+            );
+            if (req.pinned === true)
+                list = list.filter(e => e.is_pinned);
+            return {type: 'summaries', entries: list.slice(0, req.limit || 50)};
+        }
+        case 'get': {
+            const entry = this._data.entries.find(e => e.id === req.id);
+            return entry ? {type: 'entry', entry} : {type: 'error', message: 'not found'};
+        }
+        case 'pin':
+        case 'unpin': {
+            const entry = this._data.entries.find(e => e.id === req.id);
+            if (entry) {
+                entry.is_pinned = req.cmd === 'pin';
+                this._save();
+            }
+            return {type: 'action', action: req.cmd, id: req.id};
+        }
+        case 'delete': {
+            this._data.entries = this._data.entries.filter(e => e.id !== req.id);
+            this._save();
+            return {type: 'action', action: 'deleted', id: req.id};
+        }
+        case 'expand_list':
+            return {type: 'expansions', expansions: this._data.expansions};
+        case 'expand_add': {
+            const idx = this._data.expansions.findIndex(e => e.trigger === req.trigger);
+            const item = {
+                trigger: req.trigger,
+                replacement: req.replacement,
+                enabled: true,
+                updated_at: now,
+            };
+            if (idx >= 0)
+                this._data.expansions[idx] = item;
+            else
+                this._data.expansions.unshift(item);
+            this._save();
+            return {type: 'expansion', expansion: item};
+        }
+        case 'expand_remove': {
+            this._data.expansions = this._data.expansions.filter(e => e.trigger !== req.trigger);
+            this._save();
+            return {type: 'ok'};
+        }
+        default:
+            return {type: 'error', message: 'unsupported'};
+        }
+    }
+}
+
+const localStore = new LocalStore();
+
+async function ipcRequest(payload) {
+    const sockPath = getSocketPath();
+    if (!GLib.file_test(sockPath, GLib.FileTest.EXISTS))
+        return localStore.handle(payload);
+
+    const resp = await new Promise(resolve => {
         const client = new Gio.SocketClient();
         const addr = new Gio.UnixSocketAddress({path: sockPath});
         client.connect_async(addr, null, (_client, res) => {
@@ -60,7 +189,7 @@ function ipcRequest(payload) {
             try {
                 conn = client.connect_finish(res);
             } catch (e) {
-                resolve({type: 'error', message: e.message});
+                resolve({type: 'error', message: e.message, _offline: true});
                 return;
             }
 
@@ -76,7 +205,7 @@ function ipcRequest(payload) {
                         const [bytes] = dataIn.read_line_finish_utf8(readRes);
                         conn.close(null);
                         if (!bytes) {
-                            resolve({type: 'error', message: 'empty response'});
+                            resolve({type: 'error', message: 'empty response', _offline: true});
                             return;
                         }
                         resolve(JSON.parse(bytes));
@@ -85,7 +214,7 @@ function ipcRequest(payload) {
                             conn.close(null);
                         } catch (_ignore) {
                         }
-                        resolve({type: 'error', message: e.message});
+                        resolve({type: 'error', message: e.message, _offline: true});
                     }
                 });
             } catch (e) {
@@ -93,10 +222,14 @@ function ipcRequest(payload) {
                     conn.close(null);
                 } catch (_ignore) {
                 }
-                resolve({type: 'error', message: e.message});
+                resolve({type: 'error', message: e.message, _offline: true});
             }
         });
     });
+
+    if (resp._offline)
+        return localStore.handle(payload);
+    return resp;
 }
 
 const ProClipOverlay = GObject.registerClass(
@@ -270,6 +403,13 @@ class ProClipOverlay extends St.Widget {
         });
         previewHeader.add_child(this._previewMeta);
 
+        this._copyBtn = new St.Button({
+            label: '📋 Copy',
+            style_class: 'proclip-action-btn',
+        });
+        this._copyBtn.connect('clicked', () => this._activateSelected());
+        previewHeader.add_child(this._copyBtn);
+
         this._pinBtn = new St.Button({
             label: '📌 Pin',
             style_class: 'proclip-action-btn',
@@ -334,6 +474,9 @@ class ProClipOverlay extends St.Widget {
             hint_text: ';gmail',
             style_class: 'proclip-expand-key',
             can_focus: true,
+        });
+        this._expKeyEntry.clutter_text.connect('activate', () => {
+            this._expValEntry.grab_key_focus();
         });
         this._expKeyEntry.clutter_text.connect('key-press-event', (_a, event) => {
             if (event.get_key_symbol() === Clutter.KEY_Escape) {
@@ -607,12 +750,14 @@ class ProClipOverlay extends St.Widget {
             hbox.add_child(vbox);
             row.set_child(hbox);
 
-            row.connect('clicked', () => {
-                if (this._selectedIndex === idx) {
-                    this._activateSelected();
-                } else {
+            row.connect('enter-event', () => {
+                if (this._selectedIndex !== idx)
                     this._selectIndex(idx);
-                }
+                return Clutter.EVENT_PROPAGATE;
+            });
+            row.connect('clicked', () => {
+                this._selectedIndex = idx;
+                this._activateSelected();
             });
             this._listBox.add_child(row);
         });
@@ -642,6 +787,7 @@ class ProClipOverlay extends St.Widget {
         this._selectedEntry = item;
         if (!item) {
             this._previewMeta.text = 'No entry selected';
+            this._copyBtn.visible = false;
             this._pinBtn.visible = false;
             this._delBtn.visible = false;
             this._previewImage.visible = false;
@@ -650,6 +796,8 @@ class ProClipOverlay extends St.Widget {
         }
 
         const isExp = Boolean(item.is_expansion);
+        this._copyBtn.visible = true;
+        this._copyBtn.label = isExp ? '⚡ Paste' : '📋 Copy';
         this._pinBtn.visible = !isExp;
         this._delBtn.visible = !isExp;
         this._pinBtn.label = item.is_pinned ? '📌 Pinned' : '📌 Pin';
