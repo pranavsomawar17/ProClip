@@ -1142,8 +1142,23 @@ class ProClipWindow(Gtk.ApplicationWindow):
         return False
 
 
-def _start_ui_socket_server(win: ProClipWindow) -> None:
+def _is_ui_service_alive() -> bool:
     sock_file = ui_socket_path()
+    if not os.path.exists(sock_file):
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.25)
+            s.connect(sock_file)
+        return True
+    except OSError:
+        return False
+
+
+def _start_ui_socket_server(win: ProClipWindow) -> bool:
+    sock_file = ui_socket_path()
+    if _is_ui_service_alive():
+        return False
     cleanup_ui_socket()
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(sock_file)
@@ -1166,6 +1181,7 @@ def _start_ui_socket_server(win: ProClipWindow) -> None:
 
     t = threading.Thread(target=serve, daemon=True)
     t.start()
+    return True
 
 
 def _ensure_wayland_display(timeout_secs: float = 25.0) -> bool:
@@ -1208,6 +1224,8 @@ def main() -> int:
         return 0
 
     if args.service:
+        if _is_ui_service_alive():
+            return 0
         if not _ensure_wayland_display():
             return 1
         signal.signal(signal.SIGTERM, lambda *_: (cleanup_ui_socket(), sys.exit(0)))
