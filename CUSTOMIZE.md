@@ -93,10 +93,12 @@ Or in ML4W Lua:
 hl.layer_rule({ match = { namespace = "proclip" }, no_anim = true })
 ```
 
-### Keybindings
+### Keybindings & Pre-Warm on Login
 ```conf
 bind = SUPER, V, exec, proclip-ui
 bind = SUPER SHIFT, V, exec, proclip-ui --permanent
+# Optional if you don't use systemd user services:
+# exec-once = ~/.local/bin/proclip-ui --service
 ```
 
 ### Using Rofi / Walker Instead of GTK4

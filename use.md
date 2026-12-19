@@ -191,10 +191,12 @@ paste_delay_ms = 50
 ## 8. Daemon Management (`systemd` on Linux)
 
 ```bash
-systemctl --user status proclipd.service     # Check daemon status
-systemctl --user restart proclipd.service    # Restart after config changes
-journalctl --user -u proclipd.service -f     # Follow daemon logs
+systemctl --user status proclipd.service proclip-ui.service     # Check daemon & UI service status
+systemctl --user restart proclipd.service proclip-ui.service    # Restart after config changes
+journalctl --user -u proclipd.service -f                        # Follow daemon logs
 ```
+
+`proclip-ui.service` starts automatically at login, waits for `WAYLAND_DISPLAY` if needed, and pre-warms the history list and top thumbnails so the first `SUPER + V` after reboot opens immediately. If you don't use systemd, the first `proclip-ui` launch also auto-promotes itself into the resident background service.
 
 ---
 
