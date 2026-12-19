@@ -141,7 +141,7 @@ class ProClipOverlay extends St.Widget {
 
         this.connect('key-press-event', (_actor, event) => this._handleKeyPress(event));
 
-        Main.layoutManager.addChrome(this, {affectsInputRegion: true});
+        Main.uiGroup.add_child(this);
     }
 
     _buildCard() {
@@ -790,7 +790,7 @@ class ProClipOverlay extends St.Widget {
 
     destroy() {
         this.close();
-        Main.layoutManager.removeChrome(this);
+        Main.uiGroup.remove_child(this);
         super.destroy();
     }
 });
