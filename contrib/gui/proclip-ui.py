@@ -1168,6 +1168,28 @@ def _start_ui_socket_server(win: ProClipWindow) -> None:
     t.start()
 
 
+def _ensure_wayland_display(timeout_secs: float = 25.0) -> bool:
+    """Wait for Wayland socket after reboot when systemd starts before compositor env."""
+    runtime = _runtime_dir()
+    deadline = time.monotonic() + timeout_secs
+    while True:
+        disp = os.environ.get("WAYLAND_DISPLAY")
+        if disp and os.path.exists(os.path.join(runtime, disp)):
+            return True
+        if os.environ.get("DISPLAY") and not disp:
+            return True
+        try:
+            for name in sorted(os.listdir(runtime)):
+                if name.startswith("wayland-") and not name.endswith(".lock"):
+                    os.environ["WAYLAND_DISPLAY"] = name
+                    return True
+        except OSError:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="ProClip GTK4 LayerShell UI")
     parser.add_argument(
@@ -1186,6 +1208,8 @@ def main() -> int:
         return 0
 
     if args.service:
+        if not _ensure_wayland_display():
+            return 1
         signal.signal(signal.SIGTERM, lambda *_: (cleanup_ui_socket(), sys.exit(0)))
         signal.signal(signal.SIGINT, lambda *_: (cleanup_ui_socket(), sys.exit(0)))
         app = Gtk.Application(
