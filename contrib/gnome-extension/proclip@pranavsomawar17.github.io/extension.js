@@ -145,7 +145,7 @@ class ProClipIndicator extends PanelMenu.Button {
         this.menu.addMenuItem(containerItem);
 
         const root = new St.BoxLayout({
-            vertical: true,
+            orientation: Clutter.Orientation.VERTICAL,
             style_class: 'proclip-popup-box',
         });
         containerItem.add_child(root);
@@ -278,7 +278,7 @@ class ProClipIndicator extends PanelMenu.Button {
         root.add_child(this._scrollView);
 
         this._listBox = new St.BoxLayout({
-            vertical: true,
+            orientation: Clutter.Orientation.VERTICAL,
             style_class: 'proclip-list',
             x_expand: true,
         });
@@ -445,7 +445,10 @@ class ProClipIndicator extends PanelMenu.Button {
                 x_expand: true,
                 x_align: Clutter.ActorAlign.START,
             });
-            const vbox = new St.BoxLayout({vertical: true, x_expand: true});
+            const vbox = new St.BoxLayout({
+                orientation: Clutter.Orientation.VERTICAL,
+                x_expand: true,
+            });
             const title = new St.Label({
                 text: (item.preview || '').replace(/\s+/g, ' ').slice(0, 72),
                 style_class: 'proclip-row-title',
