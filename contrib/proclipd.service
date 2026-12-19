@@ -2,6 +2,7 @@
 Description=ProClip Wayland Clipboard Engine Daemon
 PartOf=graphical-session.target
 After=graphical-session.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -11,4 +12,4 @@ RestartSec=2
 Environment=RUST_LOG=info
 
 [Install]
-WantedBy=graphical-session.target
+WantedBy=default.target graphical-session.target
