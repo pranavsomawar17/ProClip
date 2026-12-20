@@ -146,33 +146,46 @@ class LocalStore {
     constructor() {
         const dir = GLib.build_filenamev([GLib.get_user_data_dir(), 'proclip']);
         GLib.mkdir_with_parents(dir, 0o700);
-        this._path = GLib.build_filenamev([dir, 'gnome-store.json']);
+        this._file = Gio.File.new_for_path(GLib.build_filenamev([dir, 'gnome-store.json']));
         this._data = {nextId: 1, entries: [], expansions: []};
         this._load();
     }
 
     _load() {
-        try {
-            if (!GLib.file_test(this._path, GLib.FileTest.EXISTS))
-                return;
-            const [ok, bytes] = GLib.file_get_contents(this._path);
-            if (ok) {
-                const parsed = JSON.parse(new TextDecoder().decode(bytes));
-                if (parsed && Array.isArray(parsed.entries)) {
-                    this._data = {
-                        nextId: parsed.nextId || 1,
-                        entries: parsed.entries,
-                        expansions: Array.isArray(parsed.expansions) ? parsed.expansions : [],
-                    };
+        this._file.load_contents_async(null, (file, res) => {
+            try {
+                const [ok, bytes] = file.load_contents_finish(res);
+                if (ok) {
+                    const parsed = JSON.parse(new TextDecoder().decode(bytes));
+                    if (parsed && Array.isArray(parsed.entries)) {
+                        this._data = {
+                            nextId: parsed.nextId || 1,
+                            entries: parsed.entries,
+                            expansions: Array.isArray(parsed.expansions) ? parsed.expansions : [],
+                        };
+                    }
                 }
+            } catch (_e) {
             }
-        } catch (_e) {
-        }
+        });
     }
 
     _save() {
         try {
-            GLib.file_set_contents(this._path, JSON.stringify(this._data));
+            const bytes = new GLib.Bytes(new TextEncoder().encode(JSON.stringify(this._data)));
+            this._file.replace_contents_bytes_async(
+                bytes,
+                null,
+                false,
+                Gio.FileCreateFlags.PRIVATE,
+                null,
+                (file, res) => {
+                    try {
+                        file.replace_contents_finish(res);
+                    } catch (_e) {
+                    }
+                }
+            );
         } catch (_e) {
         }
     }
@@ -1277,16 +1290,22 @@ class ProClipIndicator extends PanelMenu.Button {
         if (entry.text_content !== null && entry.text_content !== undefined) {
             this._markRestored(entry.text_content, -1);
             clipboard.set_text(St.ClipboardType.CLIPBOARD, entry.text_content);
-        } else if (entry.blob_path && GLib.file_test(entry.blob_path, GLib.FileTest.EXISTS)) {
-            const [ok, contents] = GLib.file_get_contents(entry.blob_path);
-            if (ok) {
-                this._markRestored(null, contents.length);
-                clipboard.set_content(
-                    St.ClipboardType.CLIPBOARD,
-                    entry.mime_type || 'image/png',
-                    new GLib.Bytes(contents)
-                );
-            }
+        } else if (entry.blob_path) {
+            const file = Gio.File.new_for_path(entry.blob_path);
+            file.load_contents_async(null, (f, res) => {
+                try {
+                    const [ok, contents] = f.load_contents_finish(res);
+                    if (ok && contents && contents.length > 0) {
+                        this._markRestored(null, contents.length);
+                        clipboard.set_content(
+                            St.ClipboardType.CLIPBOARD,
+                            entry.mime_type || 'image/png',
+                            new GLib.Bytes(contents)
+                        );
+                    }
+                } catch (_e) {
+                }
+            });
         }
     }
 
