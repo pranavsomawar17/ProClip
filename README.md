@@ -52,7 +52,7 @@ ProClip/
 | ⚡ **IPC** | Sub-millisecond Unix socket IPC (Linux) — no cold-start overhead |
 | 🛡️ **Privacy** | Automatically filters private keys, password-manager payloads, and API secrets |
 | 🎯 **Auto-Paste** | Optional Ctrl+V simulation after copying (`wtype` / `ydotool` on Linux) |
-| 🎨 **GTK4 LayerShell UI** | Linux — snappy zero-fade popup, click outside closes seamlessly |
+| 🎨 **GTK4 & GNOME Shell UI** | Linux — snappy GTK4 LayerShell popup (wlroots) & native GNOME Shell Extension GUI (GNOME 45–51) |
 | 🪟 **Native Win32 GUI** | Windows — curved dark UI, DPI-scaled readable fonts, GIF/image preview, auto-paste & Expand view |
 | 🔄 **Universal** | Also works with Walker, Rofi, Wofi, or custom CLI scripts |
 
@@ -71,9 +71,43 @@ chmod +x install.sh
 ./install.sh
 ```
 
-The installer builds optimized release binaries, installs them to `~/.local/bin/`, sets up `proclip-ui`, and enables the `systemd` user service.
+The installer builds optimized release binaries, installs them to `~/.local/bin/`, sets up `proclip-ui`, enables the `systemd` user service, and (when GNOME is detected or `--gnome` is passed) installs the GNOME Shell extension into `~/.local/share/gnome-shell/extensions/` for **Extension Manager**.
 
-#### Option 2: Manual Installation
+#### Option 2: GNOME Build & Extension Manager Setup (GNOME 45–51)
+
+GNOME Wayland does not expose `wlr-data-control` or `wlr-layer-shell`, so ProClip includes a native **GNOME Shell Extension** (`contrib/gnome-extension/proclip@pranavsomawar17.github.io`) with a built-in centered popup GUI, top-bar indicator, clipboard capture, `;trigger` auto-paste, and customizable shortcuts via **Extension Manager**.
+
+1. **Build and install into the GNOME extensions folder:**
+   ```bash
+   git clone https://github.com/pranavsomawar17/ProClip.git
+   cd ProClip
+   chmod +x install.sh
+   ./install.sh --gnome
+   ```
+   This installs `proclip` / `proclipd` to `~/.local/bin/`, enables `proclipd.service`, and copies the extension (with compiled schemas) to:
+   `~/.local/share/gnome-shell/extensions/proclip@pranavsomawar17.github.io/`
+
+   *(To update only the GNOME extension later without rebuilding Rust, run `./install.sh --gnome-ext-only`.)*
+
+2. **Log out and log back in** (required on GNOME Wayland for newly added extensions to load), then open **Extension Manager** and toggle **ProClip Clipboard Manager** **ON** (or run `gnome-extensions enable proclip@pranavsomawar17.github.io`).
+
+3. **Disable GNOME's built-in `Super + V` keybinding:**
+
+   > [!IMPORTANT]
+   > GNOME binds `Super + V` to **Show the notification list** by default, which conflicts with ProClip's default `Super + V` shortcut. Disable it before using `Super + V`:
+   >
+   > - **GNOME Settings:** Open **Settings → Keyboard → View and Customize Shortcuts → System → Show the notification list**, then press **`Backspace`** to disable it.
+   > - **Or via terminal:**
+   >   ```bash
+   >   gsettings set org.gnome.shell.keybindings toggle-message-tray "[]"
+   >   ```
+
+4. **Change keybindings anytime in Extension Settings:**
+   Open **Extension Manager → ProClip Clipboard Manager → Settings** (or click the **⚙️ gear icon** in the ProClip popup) to change the **Open History**, **Open Pinned**, and **Open Expand** shortcuts by pressing your preferred key combination.
+
+See [contrib/gnome-extension/README.md](contrib/gnome-extension/README.md) for manual install and `extensions.gnome.org` packaging details.
+
+#### Option 3: Manual Installation
 
 **1. Install system prerequisites:**
 
@@ -199,13 +233,15 @@ If ProClip fails to start, check the log at:
 
 ## 🖥️ GUI Overview
 
-### Linux (`proclip-ui` — GTK4 LayerShell)
+### Linux (`proclip-ui` & GNOME Shell Extension)
 
 | Shortcut | View |
 | :--- | :--- |
-| **`SUPER + V`** | Clipboard History |
-| **`SUPER + SHIFT + V`** | Pinned Snippets |
+| **`SUPER + V`** | Clipboard History *(customizable in GNOME Extension Settings)* |
+| **`SUPER + SHIFT + V`** | Pinned Snippets *(customizable in GNOME Extension Settings)* |
 | **`Esc`** | Close |
+
+On **GNOME**, the extension provides both a **top-bar panel icon** and a **centered popup GUI** (`History`, `Pinned`, `Expand`, live preview, `Copy` / `Pin` / `Delete` actions, and a **⚙️ Settings** button to customize keybindings).
 
 ### Windows (`proclip-win.exe` — Native Win32)
 
@@ -362,7 +398,8 @@ paste_delay_ms = 50
 | **proclip-core** | ✅ | ✅ | ✅ |
 | **proclip CLI** | ✅ | ✅ | ✅ |
 | **proclipd daemon** | ✅ | ❌ (proclip-win handles it) | ❌ |
-| **proclip-ui (GTK4)** | ✅ | ❌ (proclip-win replaces it) | ❌ |
+| **proclip-ui (GTK4)** | ✅ (wlroots LayerShell & GTK4 fallback) | ❌ (proclip-win replaces it) | ❌ |
+| **GNOME Shell Extension** | ✅ (GNOME 45–51 via Extension Manager) | ❌ | ❌ |
 | **proclip-win.exe** | ❌ | ✅ | ❌ |
 | **wl-clipboard** | ✅ | ❌ | ❌ |
 | **wtype** | Optional (for auto-paste) | ❌ | ❌ |

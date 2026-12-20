@@ -56,8 +56,13 @@ import time  # noqa: E402
 import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
-gi.require_version("Gtk4LayerShell", "1.0")
-from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Gtk4LayerShell  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
+
+try:
+    gi.require_version("Gtk4LayerShell", "1.0")
+    from gi.repository import Gtk4LayerShell  # type: ignore  # noqa: E402
+except (ImportError, ValueError):
+    Gtk4LayerShell = None  # type: ignore[assignment]
 
 
 def socket_path() -> str:
@@ -273,7 +278,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self._handoff_timer_id: int | None = None
         self._arm_timer_id: int | None = None
 
-        self.uses_layer_shell = Gtk4LayerShell.is_supported()
+        self.uses_layer_shell = bool(Gtk4LayerShell is not None and Gtk4LayerShell.is_supported())
         self._was_focused = False
         self._handoff_done = False
         self._close_on_blur = not self.uses_layer_shell
@@ -283,6 +288,8 @@ class ProClipWindow(Gtk.ApplicationWindow):
             Gtk4LayerShell.set_namespace(self, "proclip")
             Gtk4LayerShell.set_layer(self, Gtk4LayerShell.Layer.OVERLAY)
             Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.EXCLUSIVE)
+        else:
+            self.set_decorated(False)
 
         # === Window Size (adjust popup width and height here) ===
         self.set_default_size(860, 520)

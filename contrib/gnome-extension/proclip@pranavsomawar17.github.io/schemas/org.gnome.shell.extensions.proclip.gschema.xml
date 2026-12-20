@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.proclip" path="/org/gnome/shell/extensions/proclip/">
+
+    <!-- ── Behaviour ─────────────────────────────────────────────────── -->
+    <key name="max-items" type="i">
+      <default>50</default>
+      <range min="10" max="200"/>
+      <summary>Maximum items shown</summary>
+      <description>
+        How many clipboard entries are displayed in the popup list. Range: 10–200.
+      </description>
+    </key>
+
+    <key name="auto-paste-expand" type="b">
+      <default>true</default>
+      <summary>Auto-paste Expand snippets</summary>
+      <description>
+        Automatically send Ctrl+V after selecting a ;trigger expansion.
+        Normal history and pinned items remain copy-only.
+      </description>
+    </key>
+
+    <key name="capture-images" type="b">
+      <default>true</default>
+      <summary>Capture images</summary>
+      <description>
+        Save PNG, JPEG, GIF, and WebP clipboard images to proclipd history.
+      </description>
+    </key>
+
+    <!-- ── Keybindings ───────────────────────────────────────────────── -->
+    <key name="toggle-history-shortcut" type="as">
+      <default><![CDATA[ ['<Super>v'] ]]></default>
+      <summary>Open ProClip History</summary>
+      <description>Global shortcut to toggle the centered ProClip clipboard history.</description>
+    </key>
+
+    <key name="toggle-pinned-shortcut" type="as">
+      <default><![CDATA[ ['<Super><Shift>v'] ]]></default>
+      <summary>Open ProClip Pinned</summary>
+      <description>Global shortcut to toggle ProClip pinned snippets.</description>
+    </key>
+
+    <key name="toggle-expand-shortcut" type="as">
+      <default><![CDATA[ [] ]]></default>
+      <summary>Open ProClip Expand</summary>
+      <description>Global shortcut to toggle ProClip text expansion editor and snippets.</description>
+    </key>
+
+  </schema>
+</schemalist>

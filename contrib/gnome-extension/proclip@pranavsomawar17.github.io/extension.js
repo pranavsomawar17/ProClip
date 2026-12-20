@@ -1,0 +1,1418 @@
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
+import Pango from 'gi://Pango';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as Util from 'resource:///org/gnome/shell/misc/util.js';
+
+const IMAGE_MIMES = [
+    'image/gif',
+    'image/png',
+    'image/jpeg',
+    'image/jpg',
+    'image/webp',
+];
+
+const TEXT_MIMES = [
+    'text/plain;charset=utf-8',
+    'text/plain; charset=utf-8',
+    'text/plain',
+    'UTF8_STRING',
+    'STRING',
+    'TEXT',
+];
+
+function normalizeMime(mime) {
+    return (mime || '').toLowerCase().replace(/\s+/g, '');
+}
+
+function findMatchingMime(offered, preferred) {
+    if (!Array.isArray(offered) || offered.length === 0)
+        return null;
+    for (const pref of preferred) {
+        const normPref = normalizeMime(pref);
+        const match = offered.find(m => normalizeMime(m) === normPref);
+        if (match)
+            return match;
+    }
+    return null;
+}
+
+function findImageMime(offered) {
+    return findMatchingMime(offered, IMAGE_MIMES) ||
+        (offered || []).find(m => normalizeMime(m).startsWith('image/')) ||
+        null;
+}
+
+function findTextMime(offered) {
+    return findMatchingMime(offered, TEXT_MIMES) ||
+        (offered || []).find(m => {
+            const n = normalizeMime(m);
+            return n.startsWith('text/plain');
+        }) ||
+        null;
+}
+
+function writeAllAsync(outStream, bytes) {
+    return new Promise((resolve, reject) => {
+        let offset = 0;
+        const writeNext = () => {
+            if (offset >= bytes.length) {
+                resolve();
+                return;
+            }
+            const slice = offset === 0 ? bytes : bytes.subarray(offset);
+            outStream.write_bytes_async(
+                new GLib.Bytes(slice),
+                GLib.PRIORITY_DEFAULT,
+                null,
+                (_s, res) => {
+                    try {
+                        const written = outStream.write_bytes_finish(res);
+                        if (written <= 0) {
+                            reject(new Error('short write on IPC socket'));
+                            return;
+                        }
+                        offset += written;
+                        writeNext();
+                    } catch (e) {
+                        reject(e);
+                    }
+                }
+            );
+        };
+        writeNext();
+    });
+}
+
+function getSocketPath() {
+    return GLib.getenv('PROCLIP_SOCKET_PATH') ||
+        GLib.build_filenamev([GLib.get_user_runtime_dir(), 'proclip.sock']);
+}
+
+function formatRelativeTime(ms) {
+    if (!ms)
+        return '';
+    const diff = Math.max(0, Math.floor(Date.now() / 1000) - Math.floor(ms / 1000));
+    if (diff < 60)
+        return `${diff}s ago`;
+    if (diff < 3600)
+        return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400)
+        return `${Math.floor(diff / 3600)}h ago`;
+    return `${Math.floor(diff / 86400)}d ago`;
+}
+
+class LocalStore {
+    constructor() {
+        const dir = GLib.build_filenamev([GLib.get_user_data_dir(), 'proclip']);
+        GLib.mkdir_with_parents(dir, 0o700);
+        this._path = GLib.build_filenamev([dir, 'gnome-store.json']);
+        this._data = {nextId: 1, entries: [], expansions: []};
+        this._load();
+    }
+
+    _load() {
+        try {
+            if (!GLib.file_test(this._path, GLib.FileTest.EXISTS))
+                return;
+            const [ok, bytes] = GLib.file_get_contents(this._path);
+            if (ok) {
+                const parsed = JSON.parse(new TextDecoder().decode(bytes));
+                if (parsed && Array.isArray(parsed.entries)) {
+                    this._data = {
+                        nextId: parsed.nextId || 1,
+                        entries: parsed.entries,
+                        expansions: Array.isArray(parsed.expansions) ? parsed.expansions : [],
+                    };
+                }
+            }
+        } catch (_e) {
+        }
+    }
+
+    _save() {
+        try {
+            GLib.file_set_contents(this._path, JSON.stringify(this._data));
+        } catch (_e) {
+        }
+    }
+
+    handle(req) {
+        const now = Date.now();
+        switch (req.cmd) {
+        case 'ingest': {
+            if (req.mime_type && normalizeMime(req.mime_type).startsWith('image/'))
+                return {type: 'ok'};
+            const text = req.payload
+                ? new TextDecoder().decode(new Uint8Array(req.payload))
+                : '';
+            if (!text || !text.trim())
+                return {type: 'ok'};
+            const existing = this._data.entries.find(e => e.text_content === text);
+            if (existing) {
+                existing.last_used_at = now;
+            } else {
+                this._data.entries.unshift({
+                    id: this._data.nextId++,
+                    kind: 'text',
+                    mime_type: req.mime_type || 'text/plain;charset=utf-8',
+                    preview: text.replace(/\s+/g, ' ').slice(0, 120),
+                    text_content: text,
+                    byte_size: text.length,
+                    is_pinned: false,
+                    last_used_at: now,
+                });
+                if (this._data.entries.length > 200) {
+                    const pinned = this._data.entries.filter(e => e.is_pinned);
+                    const unpinned = this._data.entries.filter(e => !e.is_pinned).slice(0, 200);
+                    this._data.entries = [...pinned, ...unpinned];
+                }
+            }
+            this._data.entries.sort((a, b) => b.last_used_at - a.last_used_at);
+            this._save();
+            return {type: 'ok'};
+        }
+        case 'list': {
+            let list = this._data.entries;
+            if (req.pinned === true)
+                list = list.filter(e => e.is_pinned);
+            return {type: 'summaries', entries: list.slice(0, req.limit || 50)};
+        }
+        case 'search': {
+            const q = (req.query || '').toLowerCase();
+            let list = this._data.entries.filter(e =>
+                (e.text_content || e.preview || '').toLowerCase().includes(q)
+            );
+            if (req.pinned === true)
+                list = list.filter(e => e.is_pinned);
+            return {type: 'summaries', entries: list.slice(0, req.limit || 50)};
+        }
+        case 'get': {
+            const entry = this._data.entries.find(e => e.id === req.id);
+            return entry ? {type: 'entry', entry} : {type: 'error', message: 'not found'};
+        }
+        case 'pin':
+        case 'unpin': {
+            const entry = this._data.entries.find(e => e.id === req.id);
+            if (entry) {
+                entry.is_pinned = req.cmd === 'pin';
+                this._save();
+            }
+            return {type: 'action', action: req.cmd, id: req.id};
+        }
+        case 'delete': {
+            this._data.entries = this._data.entries.filter(e => e.id !== req.id);
+            this._save();
+            return {type: 'action', action: 'deleted', id: req.id};
+        }
+        case 'expand_list':
+            return {type: 'expansions', expansions: this._data.expansions};
+        case 'expand_add': {
+            const idx = this._data.expansions.findIndex(e => e.trigger === req.trigger);
+            const item = {
+                trigger: req.trigger,
+                replacement: req.replacement,
+                enabled: true,
+                updated_at: now,
+            };
+            if (idx >= 0)
+                this._data.expansions[idx] = item;
+            else
+                this._data.expansions.unshift(item);
+            this._save();
+            return {type: 'expansion', expansion: item};
+        }
+        case 'expand_remove': {
+            this._data.expansions = this._data.expansions.filter(e => e.trigger !== req.trigger);
+            this._save();
+            return {type: 'ok'};
+        }
+        default:
+            return {type: 'error', message: 'unsupported'};
+        }
+    }
+}
+
+const localStore = new LocalStore();
+
+async function ipcRequest(payload) {
+    const sockPath = getSocketPath();
+    if (!GLib.file_test(sockPath, GLib.FileTest.EXISTS))
+        return localStore.handle(payload);
+
+    const resp = await new Promise(resolve => {
+        const client = new Gio.SocketClient();
+        const addr = new Gio.UnixSocketAddress({path: sockPath});
+        client.connect_async(addr, null, async (_client, res) => {
+            let conn;
+            try {
+                conn = client.connect_finish(res);
+            } catch (e) {
+                resolve({type: 'error', message: e.message, _offline: true});
+                return;
+            }
+
+            try {
+                const line = `${JSON.stringify(payload)}\n`;
+                const encoded = new TextEncoder().encode(line);
+                await writeAllAsync(conn.get_output_stream(), encoded);
+
+                const dataIn = new Gio.DataInputStream({
+                    base_stream: conn.get_input_stream(),
+                });
+                dataIn.read_line_async(GLib.PRIORITY_DEFAULT, null, (_stream, readRes) => {
+                    try {
+                        const [bytes] = dataIn.read_line_finish_utf8(readRes);
+                        conn.close(null);
+                        if (!bytes) {
+                            resolve({type: 'error', message: 'empty response', _offline: true});
+                            return;
+                        }
+                        resolve(JSON.parse(bytes));
+                    } catch (e) {
+                        try {
+                            conn.close(null);
+                        } catch (_ignore) {
+                        }
+                        resolve({type: 'error', message: e.message, _offline: true});
+                    }
+                });
+            } catch (e) {
+                try {
+                    conn.close(null);
+                } catch (_ignore) {
+                }
+                resolve({type: 'error', message: e.message, _offline: true});
+            }
+        });
+    });
+
+    if (resp._offline)
+        return localStore.handle(payload);
+    return resp;
+}
+
+const ProClipOverlay = GObject.registerClass(
+class ProClipOverlay extends St.Widget {
+    _init(extension, onCopyEntry, onTriggerExpansion, onSyncClipboard) {
+        super._init({
+            style_class: 'proclip-backdrop',
+            reactive: true,
+            can_focus: true,
+            visible: false,
+            layout_manager: new Clutter.FixedLayout(),
+        });
+
+        this._extension = extension;
+        this._settings = extension.getSettings();
+        this._onCopyEntry = onCopyEntry;
+        this._onTriggerExpansion = onTriggerExpansion;
+        this._onSyncClipboard = onSyncClipboard;
+
+        this._grab = null;
+        this._viewMode = 'history';
+        this._entries = [];
+        this._expansions = [];
+        this._selectedIndex = 0;
+        this._selectedEntry = null;
+        this._entryCache = new Map();
+        this._searchTimeoutId = 0;
+        this._suppressSearchChange = false;
+        this._refreshSeq = 0;
+        this._lastPointerX = -1;
+        this._lastPointerY = -1;
+
+        this._buildCard();
+
+        // Click anywhere outside the centered card to close
+        this.connect('button-press-event', (_actor, event) => {
+            const [x, y] = event.get_coords();
+            const [cx, cy] = this._card.get_transformed_position();
+            const [cw, ch] = this._card.get_transformed_size();
+            const inside = x >= cx && x <= cx + cw && y >= cy && y <= cy + ch;
+            if (!inside) {
+                this.close();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        });
+
+        this.connect('key-press-event', (_actor, event) => this._handleKeyPress(event));
+
+        Main.uiGroup.add_child(this);
+    }
+
+    _buildCard() {
+        this._card = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            style_class: 'proclip-card',
+            reactive: true,
+        });
+        this.add_child(this._card);
+
+        // Header: Mode Tabs + Search + Settings
+        const header = new St.BoxLayout({
+            style_class: 'proclip-tabs-row',
+            x_expand: true,
+        });
+        this._card.add_child(header);
+
+        this._btnHistory = new St.Button({
+            label: '📋 History',
+            style_class: 'proclip-tab-btn active',
+        });
+        this._btnHistory.connect('clicked', () => this.switchMode('history'));
+        header.add_child(this._btnHistory);
+
+        this._btnPinned = new St.Button({
+            label: '📌 Pinned',
+            style_class: 'proclip-tab-btn',
+        });
+        this._btnPinned.connect('clicked', () => this.switchMode('pinned'));
+        header.add_child(this._btnPinned);
+
+        this._btnExpand = new St.Button({
+            label: '⌨️ Expand',
+            style_class: 'proclip-tab-btn',
+        });
+        this._btnExpand.connect('clicked', () => this.switchMode('expand'));
+        header.add_child(this._btnExpand);
+
+        this._searchEntry = new St.Entry({
+            hint_text: 'Search clipboard... (;key auto-pastes)',
+            style_class: 'proclip-search-entry',
+            can_focus: true,
+            x_expand: true,
+        });
+        this._searchEntry.clutter_text.connect('text-changed', () => {
+            if (this._suppressSearchChange)
+                return;
+            if (this._searchTimeoutId) {
+                GLib.source_remove(this._searchTimeoutId);
+                this._searchTimeoutId = 0;
+            }
+            this._searchTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 40, () => {
+                this._searchTimeoutId = 0;
+                this._refreshEntries();
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        this._searchEntry.clutter_text.connect('key-press-event', (_a, event) =>
+            this._handleKeyPress(event)
+        );
+        header.add_child(this._searchEntry);
+
+        this._expandHeaderSpacer = new St.Label({
+            text: 'Add ;trigger | value pairs (click or Enter auto-pastes)',
+            style_class: 'proclip-preview-meta',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        header.add_child(this._expandHeaderSpacer);
+
+        const prefsBtn = new St.Button({
+            style_class: 'proclip-icon-btn',
+            child: new St.Icon({
+                icon_name: 'emblem-system-symbolic',
+                icon_size: 16,
+            }),
+        });
+        prefsBtn.connect('clicked', () => {
+            this.close();
+            this._extension.openPreferences();
+        });
+        header.add_child(prefsBtn);
+
+        // Main Split Body (Left list + Right preview)
+        this._mainBody = new St.BoxLayout({
+            style_class: 'proclip-body',
+            x_expand: true,
+            y_expand: true,
+        });
+        this._card.add_child(this._mainBody);
+
+        this._listScroll = new St.ScrollView({
+            style_class: 'proclip-list-scroll',
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+            y_expand: true,
+        });
+        this._mainBody.add_child(this._listScroll);
+
+        this._listBox = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            style_class: 'proclip-list',
+            x_expand: true,
+        });
+        this._listScroll.set_child(this._listBox);
+
+        // Right Preview Pane
+        const previewPane = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            style_class: 'proclip-preview-pane',
+            x_expand: true,
+            y_expand: true,
+        });
+        this._mainBody.add_child(previewPane);
+
+        const previewHeader = new St.BoxLayout({
+            style_class: 'proclip-preview-header',
+            x_expand: true,
+        });
+        previewPane.add_child(previewHeader);
+
+        this._previewMeta = new St.Label({
+            text: 'No entry selected',
+            style_class: 'proclip-preview-meta',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        previewHeader.add_child(this._previewMeta);
+
+        this._copyBtn = new St.Button({
+            label: '📋 Copy',
+            style_class: 'proclip-action-btn',
+        });
+        this._copyBtn.connect('clicked', () => this._activateSelected());
+        previewHeader.add_child(this._copyBtn);
+
+        this._pinBtn = new St.Button({
+            label: '📌 Pin',
+            style_class: 'proclip-action-btn',
+        });
+        this._pinBtn.connect('clicked', () => this._togglePinSelected());
+        previewHeader.add_child(this._pinBtn);
+
+        this._delBtn = new St.Button({
+            label: '🗑 Delete',
+            style_class: 'proclip-action-btn',
+        });
+        this._delBtn.connect('clicked', () => this._deleteSelected());
+        previewHeader.add_child(this._delBtn);
+
+        this._previewScroll = new St.ScrollView({
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+            x_expand: true,
+            y_expand: true,
+        });
+        previewPane.add_child(this._previewScroll);
+
+        this._previewContent = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+        });
+        this._previewScroll.set_child(this._previewContent);
+
+        this._previewLabel = new St.Label({
+            text: '',
+            style_class: 'proclip-preview-text',
+            x_expand: true,
+        });
+        this._previewLabel.clutter_text.line_wrap = true;
+        this._previewLabel.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+        this._previewContent.add_child(this._previewLabel);
+
+        this._previewImage = new St.Icon({
+            icon_size: 220,
+            visible: false,
+            x_align: Clutter.ActorAlign.CENTER,
+        });
+        this._previewContent.add_child(this._previewImage);
+
+        // Expand Page
+        this._expandBody = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            style_class: 'proclip-body',
+            x_expand: true,
+            y_expand: true,
+            visible: false,
+        });
+        this._card.add_child(this._expandBody);
+
+        const expForm = new St.BoxLayout({
+            style_class: 'proclip-expand-form',
+            x_expand: true,
+        });
+        this._expandBody.add_child(expForm);
+
+        this._expKeyEntry = new St.Entry({
+            hint_text: ';gmail',
+            style_class: 'proclip-expand-key',
+            can_focus: true,
+        });
+        this._expKeyEntry.clutter_text.connect('activate', () => {
+            this._expValEntry.grab_key_focus();
+        });
+        this._expKeyEntry.clutter_text.connect('key-press-event', (_a, event) => {
+            if (event.get_key_symbol() === Clutter.KEY_Escape) {
+                this.close();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        });
+        expForm.add_child(this._expKeyEntry);
+
+        this._expValEntry = new St.Entry({
+            hint_text: 'example@gmail.com',
+            style_class: 'proclip-expand-val',
+            can_focus: true,
+            x_expand: true,
+        });
+        this._expValEntry.clutter_text.connect('activate', () => this._addExpansion());
+        this._expValEntry.clutter_text.connect('key-press-event', (_a, event) => {
+            if (event.get_key_symbol() === Clutter.KEY_Escape) {
+                this.close();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        });
+        expForm.add_child(this._expValEntry);
+
+        const expAddBtn = new St.Button({
+            label: '+ Add',
+            style_class: 'proclip-tab-btn active',
+        });
+        expAddBtn.connect('clicked', () => this._addExpansion());
+        expForm.add_child(expAddBtn);
+
+        this._expScroll = new St.ScrollView({
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+            x_expand: true,
+            y_expand: true,
+        });
+        this._expandBody.add_child(this._expScroll);
+
+        this._expListBox = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            style_class: 'proclip-list',
+            x_expand: true,
+        });
+        this._expScroll.set_child(this._expListBox);
+
+        // Footer hint
+        this._footerHint = new St.Label({
+            text: '↑/↓: Select  •  Enter: Copy (;key auto-pastes)  •  Ctrl+P: Pin  •  Ctrl+E: Expand  •  Esc: Close',
+            style_class: 'proclip-footer-hint',
+        });
+        this._card.add_child(this._footerHint);
+    }
+
+    _positionCentered() {
+        const monitor = Main.layoutManager.currentMonitor || Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return;
+        this.set_position(monitor.x, monitor.y);
+        this.set_size(monitor.width, monitor.height);
+        const cardW = Math.min(760, Math.max(360, monitor.width - 32));
+        const cardH = Math.min(470, Math.max(280, monitor.height - 32));
+        this._card.set_size(cardW, cardH);
+        this._card.set_position(
+            Math.max(16, Math.floor((monitor.width - cardW) / 2)),
+            Math.max(16, Math.floor((monitor.height - cardH) / 2))
+        );
+    }
+
+    open(mode = 'history') {
+        this._positionCentered();
+        if (this._searchTimeoutId) {
+            GLib.source_remove(this._searchTimeoutId);
+            this._searchTimeoutId = 0;
+        }
+        if (this._searchEntry.get_text()) {
+            this._suppressSearchChange = true;
+            this._searchEntry.set_text('');
+            this._suppressSearchChange = false;
+        }
+        this._entryCache.clear();
+        this._lastPointerX = -1;
+        this._lastPointerY = -1;
+
+        this.visible = true;
+        if (!this._grab)
+            this._grab = Main.pushModal(this);
+
+        this.switchMode(mode);
+
+        if (this._onSyncClipboard) {
+            this._onSyncClipboard().then(changed => {
+                if (changed && this.visible && this._viewMode !== 'expand')
+                    this._refreshEntries(this._selectedIndex);
+            }).catch(() => {});
+        }
+    }
+
+    refreshIfOpen() {
+        if (this.visible && this._viewMode !== 'expand')
+            this._refreshEntries(this._selectedIndex);
+    }
+
+    close() {
+        if (!this.visible)
+            return;
+        if (this._searchTimeoutId) {
+            GLib.source_remove(this._searchTimeoutId);
+            this._searchTimeoutId = 0;
+        }
+        if (this._grab) {
+            Main.popModal(this._grab);
+            this._grab = null;
+        }
+        this.visible = false;
+    }
+
+    toggle(mode = 'history') {
+        if (this.visible && this._viewMode === mode)
+            this.close();
+        else if (this.visible)
+            this.switchMode(mode);
+        else
+            this.open(mode);
+    }
+
+    switchMode(mode) {
+        this._viewMode = mode;
+        this._selectedIndex = 0;
+
+        this._btnHistory.toggle_style_class('active', mode === 'history');
+        this._btnPinned.toggle_style_class('active', mode === 'pinned');
+        this._btnExpand.toggle_style_class('active', mode === 'expand');
+
+        const isExpand = mode === 'expand';
+        this._searchEntry.visible = !isExpand;
+        this._expandHeaderSpacer.visible = isExpand;
+        this._mainBody.visible = !isExpand;
+        this._expandBody.visible = isExpand;
+
+        this._footerHint.text = isExpand
+            ? 'Click: Auto-Paste snippet  •  Trash: Remove  •  Esc: Close'
+            : '↑/↓: Select  •  Enter: Copy (;key auto-pastes)  •  Ctrl+P: Pin  •  Ctrl+E: Expand  •  Esc: Close';
+
+        if (isExpand) {
+            this._refreshExpansions();
+            this._expKeyEntry.grab_key_focus();
+        } else {
+            this._refreshEntries();
+            this._searchEntry.grab_key_focus();
+        }
+    }
+
+    _handleKeyPress(event) {
+        const sym = event.get_key_symbol();
+        const ctrl = Boolean(event.get_state() & Clutter.ModifierType.CONTROL_MASK);
+
+        if (sym === Clutter.KEY_Escape) {
+            this.close();
+            return Clutter.EVENT_STOP;
+        }
+        if (ctrl && (sym === Clutter.KEY_e || sym === Clutter.KEY_E)) {
+            this.switchMode('expand');
+            return Clutter.EVENT_STOP;
+        }
+        if (this._viewMode === 'expand')
+            return Clutter.EVENT_PROPAGATE;
+
+        if (sym === Clutter.KEY_Down) {
+            this._moveSelection(1);
+            return Clutter.EVENT_STOP;
+        }
+        if (sym === Clutter.KEY_Up) {
+            this._moveSelection(-1);
+            return Clutter.EVENT_STOP;
+        }
+        if (sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter) {
+            this._activateSelected();
+            return Clutter.EVENT_STOP;
+        }
+        if (ctrl && (sym === Clutter.KEY_p || sym === Clutter.KEY_P)) {
+            this._togglePinSelected();
+            return Clutter.EVENT_STOP;
+        }
+        if (sym === Clutter.KEY_Delete && this._searchEntry.get_text() === '') {
+            this._deleteSelected();
+            return Clutter.EVENT_STOP;
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    async _refreshEntries(preserveIndex = 0) {
+        const seq = ++this._refreshSeq;
+        const query = this._searchEntry.get_text().trim();
+        const pinnedFilter = this._viewMode === 'pinned' ? true : null;
+        const maxItems = this._settings.get_int('max-items');
+
+        const combined = [];
+        if (query.startsWith(';')) {
+            const expResp = await ipcRequest({cmd: 'expand_list', only_enabled: true});
+            if (seq !== this._refreshSeq)
+                return;
+            if (expResp.type === 'expansions') {
+                const qLower = query.toLowerCase();
+                for (const exp of expResp.expansions || []) {
+                    if (exp.trigger.toLowerCase().startsWith(qLower)) {
+                        combined.push({
+                            id: -1,
+                            is_expansion: true,
+                            trigger: exp.trigger,
+                            replacement: exp.replacement,
+                            preview: `${exp.trigger}  →  ${exp.replacement}`,
+                            text_content: exp.replacement,
+                            mime_type: 'text/plain;charset=utf-8',
+                            byte_size: exp.replacement.length,
+                            last_used_at: exp.updated_at || 0,
+                            is_pinned: true,
+                        });
+                    }
+                }
+            }
+        }
+
+        const req = query
+            ? {cmd: 'search', query, pinned: pinnedFilter, kind: null, limit: maxItems, full: false}
+            : {cmd: 'list', pinned: pinnedFilter, kind: null, limit: maxItems, offset: 0, full: false};
+
+        const resp = await ipcRequest(req);
+        if (seq !== this._refreshSeq)
+            return;
+        if (resp.type === 'error') {
+            this._entries = [];
+            this._renderListMessage(
+                this._listBox,
+                'proclipd is not running.\nStart it with: systemctl --user start proclipd'
+            );
+            this._updatePreview(null);
+            return;
+        }
+
+        this._entries = combined.concat(resp.entries || []);
+        this._selectedIndex = this._entries.length > 0
+            ? Math.min(Math.max(0, preserveIndex), this._entries.length - 1)
+            : 0;
+        this._renderEntries();
+    }
+
+    _renderListMessage(box, msg) {
+        box.destroy_all_children();
+        box.add_child(new St.Label({
+            text: msg,
+            style_class: 'proclip-empty-label',
+        }));
+    }
+
+    _renderEntries() {
+        this._listBox.destroy_all_children();
+        if (this._entries.length === 0) {
+            this._renderListMessage(this._listBox, 'No clipboard entries');
+            this._updatePreview(null);
+            return;
+        }
+
+        this._entries.forEach((item, idx) => {
+            const row = new St.Button({
+                style_class: idx === this._selectedIndex ? 'proclip-row selected' : 'proclip-row',
+                x_expand: true,
+                x_align: Clutter.ActorAlign.FILL,
+            });
+
+            const hbox = new St.BoxLayout({x_expand: true, style: 'spacing: 8px;'});
+            if (item.thumb_path && GLib.file_test(item.thumb_path, GLib.FileTest.EXISTS)) {
+                hbox.add_child(new St.Icon({
+                    gicon: new Gio.FileIcon({file: Gio.File.new_for_path(item.thumb_path)}),
+                    icon_size: 26,
+                }));
+            }
+
+            const vbox = new St.BoxLayout({
+                orientation: Clutter.Orientation.VERTICAL,
+                x_expand: true,
+            });
+            const titleLabel = new St.Label({
+                text: (item.preview || '').replace(/\s+/g, ' ').slice(0, 80),
+                style_class: 'proclip-row-title',
+                x_expand: true,
+                x_align: Clutter.ActorAlign.START,
+            });
+            titleLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            vbox.add_child(titleLabel);
+
+            const rel = formatRelativeTime(item.last_used_at);
+            const subText = item.is_expansion
+                ? `⚡ Auto-Paste · ${item.trigger}`
+                : item.is_pinned
+                    ? `📌 Pinned · ${rel}`
+                    : rel;
+            const subLabel = new St.Label({
+                text: subText,
+                style_class: 'proclip-row-sub',
+                x_expand: true,
+                x_align: Clutter.ActorAlign.START,
+            });
+            subLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            vbox.add_child(subLabel);
+            hbox.add_child(vbox);
+            row.set_child(hbox);
+
+            row.connect('motion-event', (_actor, event) => {
+                const [px, py] = event.get_coords();
+                const moved = Math.abs(px - this._lastPointerX) > 2 ||
+                    Math.abs(py - this._lastPointerY) > 2;
+                this._lastPointerX = px;
+                this._lastPointerY = py;
+                if (moved && this._selectedIndex !== idx)
+                    this._selectIndex(idx);
+                return Clutter.EVENT_PROPAGATE;
+            });
+            row.connect('clicked', () => {
+                this._selectedIndex = idx;
+                this._activateSelected();
+            });
+            this._listBox.add_child(row);
+        });
+
+        this._updatePreview(this._entries[this._selectedIndex]);
+    }
+
+    _moveSelection(delta) {
+        if (this._entries.length === 0)
+            return;
+        const next = Math.max(0, Math.min(this._entries.length - 1, this._selectedIndex + delta));
+        this._selectIndex(next);
+    }
+
+    _selectIndex(idx) {
+        this._selectedIndex = idx;
+        const children = this._listBox.get_children();
+        children.forEach((child, i) => {
+            child.toggle_style_class('selected', i === idx);
+        });
+        if (children[idx])
+            Util.ensureActorVisibleInScrollView(this._listScroll, children[idx]);
+        this._updatePreview(this._entries[idx] || null);
+    }
+
+    async _updatePreview(item) {
+        this._selectedEntry = item;
+        if (!item) {
+            this._previewMeta.text = 'No entry selected';
+            this._copyBtn.visible = false;
+            this._pinBtn.visible = false;
+            this._delBtn.visible = false;
+            this._previewImage.visible = false;
+            this._previewLabel.text = '';
+            return;
+        }
+
+        const isExp = Boolean(item.is_expansion);
+        this._copyBtn.visible = true;
+        this._copyBtn.label = isExp ? '⚡ Paste' : '📋 Copy';
+        this._pinBtn.visible = !isExp;
+        this._delBtn.visible = !isExp;
+        this._pinBtn.label = item.is_pinned ? '📌 Pinned' : '📌 Pin';
+        this._pinBtn.toggle_style_class('pinned', Boolean(item.is_pinned));
+
+        const rel = formatRelativeTime(item.last_used_at);
+        const mime = item.mime_type || 'text/plain';
+        const size = item.byte_size ?? 0;
+        this._previewMeta.text = isExp
+            ? `⚡ Auto-Paste · ${item.trigger}`
+            : `${mime}  •  ${size} B  •  ${rel}`;
+
+        let resolved = item;
+        if (item.id > 0 && item.text_content === undefined && !item.blob_path) {
+            if (this._entryCache.has(item.id)) {
+                resolved = this._entryCache.get(item.id);
+            } else {
+                const resp = await ipcRequest({cmd: 'get', id: item.id});
+                if (resp.type === 'entry' && resp.entry) {
+                    resolved = resp.entry;
+                    if (this._entryCache.size > 100)
+                        this._entryCache.clear();
+                    this._entryCache.set(item.id, resolved);
+                }
+            }
+            if (this._selectedEntry?.id !== item.id)
+                return;
+        }
+
+        if ((resolved.kind === 'image' || resolved.kind === 'gif') &&
+            resolved.blob_path && GLib.file_test(resolved.blob_path, GLib.FileTest.EXISTS)) {
+            this._previewImage.gicon = new Gio.FileIcon({
+                file: Gio.File.new_for_path(resolved.blob_path),
+            });
+            this._previewImage.visible = true;
+            this._previewLabel.visible = false;
+        } else {
+            this._previewImage.visible = false;
+            this._previewLabel.visible = true;
+            this._previewLabel.text = resolved.text_content || item.preview || '';
+        }
+    }
+
+    async _activateSelected() {
+        const item = this._entries[this._selectedIndex];
+        if (!item)
+            return;
+        if (item.is_expansion) {
+            this.close();
+            this._onTriggerExpansion({trigger: item.trigger, replacement: item.replacement});
+            return;
+        }
+        const entry = this._entryCache.get(item.id) ||
+            (await ipcRequest({cmd: 'get', id: item.id})).entry;
+        this.close();
+        if (entry)
+            this._onCopyEntry(entry);
+    }
+
+    async _togglePinSelected() {
+        const item = this._entries[this._selectedIndex];
+        if (!item || item.is_expansion)
+            return;
+        await ipcRequest({cmd: item.is_pinned ? 'unpin' : 'pin', id: item.id});
+        this._entryCache.delete(item.id);
+        await this._refreshEntries(this._selectedIndex);
+        if (this.visible && this._viewMode !== 'expand')
+            this._searchEntry.grab_key_focus();
+    }
+
+    async _deleteSelected() {
+        const item = this._entries[this._selectedIndex];
+        if (!item || item.is_expansion)
+            return;
+        await ipcRequest({cmd: 'delete', id: item.id});
+        this._entryCache.delete(item.id);
+        await this._refreshEntries(this._selectedIndex);
+        if (this.visible && this._viewMode !== 'expand')
+            this._searchEntry.grab_key_focus();
+    }
+
+    async _refreshExpansions() {
+        const resp = await ipcRequest({cmd: 'expand_list', only_enabled: false});
+        if (resp.type === 'error') {
+            this._renderListMessage(
+                this._expListBox,
+                'proclipd is not running.\nStart it with: systemctl --user start proclipd'
+            );
+            return;
+        }
+        this._expansions = resp.expansions || [];
+        this._expListBox.destroy_all_children();
+        if (this._expansions.length === 0) {
+            this._renderListMessage(this._expListBox, 'No expansions yet. Add ;gmail above.');
+            return;
+        }
+
+        for (const exp of this._expansions) {
+            const row = new St.BoxLayout({
+                style_class: 'proclip-row',
+                x_expand: true,
+            });
+            const btn = new St.Button({
+                x_expand: true,
+                x_align: Clutter.ActorAlign.START,
+                child: new St.Label({
+                    text: `${exp.trigger}   |   ${(exp.replacement || '').replace(/\s+/g, ' ').slice(0, 72)}`,
+                    style_class: 'proclip-row-title',
+                }),
+            });
+            btn.connect('clicked', () => {
+                this.close();
+                this._onTriggerExpansion(exp);
+            });
+            row.add_child(btn);
+
+            const delBtn = new St.Button({
+                style_class: 'proclip-action-btn',
+                child: new St.Icon({icon_name: 'user-trash-symbolic', icon_size: 14}),
+            });
+            delBtn.connect('clicked', async () => {
+                await ipcRequest({cmd: 'expand_remove', trigger: exp.trigger});
+                this._refreshExpansions();
+            });
+            row.add_child(delBtn);
+
+            this._expListBox.add_child(row);
+        }
+    }
+
+    async _addExpansion() {
+        const trigger = this._expKeyEntry.get_text().trim();
+        const replacement = this._expValEntry.get_text();
+        if (!trigger || !replacement.trim())
+            return;
+        await ipcRequest({cmd: 'expand_add', trigger, replacement});
+        this._expKeyEntry.set_text('');
+        this._expValEntry.set_text('');
+        this._refreshExpansions();
+        this._expKeyEntry.grab_key_focus();
+    }
+
+    destroy() {
+        this.close();
+        this._entryCache.clear();
+        Main.uiGroup.remove_child(this);
+        super.destroy();
+    }
+});
+
+const ProClipIndicator = GObject.registerClass(
+class ProClipIndicator extends PanelMenu.Button {
+    _init(extension) {
+        super._init(0.0, 'ProClip', true);
+        this._extension = extension;
+        this._settings = extension.getSettings();
+        this._pasteTimeoutId = 0;
+        this._restoredText = null;
+        this._restoredBlobLen = -1;
+        this._restoredUntil = 0;
+        this._pendingIngest = null;
+        this._virtualKeyboard = null;
+
+        this.add_child(new St.Icon({
+            icon_name: 'edit-paste-symbolic',
+            style_class: 'system-status-icon',
+        }));
+
+        this._overlay = new ProClipOverlay(
+            extension,
+            entry => this._copyEntryToClipboard(entry),
+            exp => this._triggerExpansion(exp),
+            () => this._syncClipboardOnOpen()
+        );
+
+        this.connect('button-press-event', () => {
+            this._overlay.toggle('history');
+            return Clutter.EVENT_STOP;
+        });
+
+        this._setupClipboardListener();
+    }
+
+    toggleMode(mode) {
+        this._overlay.toggle(mode);
+    }
+
+    _markRestored(text, blobLen = -1) {
+        this._restoredText = text;
+        this._restoredBlobLen = blobLen;
+        this._restoredUntil = GLib.get_monotonic_time() + 1500000;
+    }
+
+    _isRestoredEcho(text, blobLen = -1) {
+        if (GLib.get_monotonic_time() >= this._restoredUntil)
+            return false;
+        if (text !== null && this._restoredText !== null && text === this._restoredText) {
+            this._restoredText = null;
+            return true;
+        }
+        if (blobLen >= 0 && this._restoredBlobLen === blobLen) {
+            this._restoredBlobLen = -1;
+            return true;
+        }
+        return false;
+    }
+
+    _copyEntryToClipboard(entry) {
+        const clipboard = St.Clipboard.get_default();
+        if (entry.text_content !== null && entry.text_content !== undefined) {
+            this._markRestored(entry.text_content, -1);
+            clipboard.set_text(St.ClipboardType.CLIPBOARD, entry.text_content);
+        } else if (entry.blob_path && GLib.file_test(entry.blob_path, GLib.FileTest.EXISTS)) {
+            const [ok, contents] = GLib.file_get_contents(entry.blob_path);
+            if (ok) {
+                this._markRestored(null, contents.length);
+                clipboard.set_content(
+                    St.ClipboardType.CLIPBOARD,
+                    entry.mime_type || 'image/png',
+                    new GLib.Bytes(contents)
+                );
+            }
+        }
+    }
+
+    _triggerExpansion(exp) {
+        this._markRestored(exp.replacement, -1);
+        St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, exp.replacement);
+
+        if (this._settings.get_boolean('auto-paste-expand')) {
+            if (this._pasteTimeoutId) {
+                GLib.source_remove(this._pasteTimeoutId);
+                this._pasteTimeoutId = 0;
+            }
+            this._pasteTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => {
+                this._pasteTimeoutId = 0;
+                this._sendCtrlV();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }
+
+    _sendCtrlV() {
+        try {
+            if (!this._virtualKeyboard) {
+                const seat = Clutter.get_default_backend().get_default_seat();
+                this._virtualKeyboard = seat.create_virtual_device(
+                    Clutter.InputDeviceType.KEYBOARD_DEVICE
+                );
+            }
+            const t = GLib.get_monotonic_time();
+            this._virtualKeyboard.notify_keyval(t, Clutter.KEY_Control_L, Clutter.KeyState.PRESSED);
+            this._virtualKeyboard.notify_keyval(t, Clutter.KEY_v, Clutter.KeyState.PRESSED);
+            this._virtualKeyboard.notify_keyval(t, Clutter.KEY_v, Clutter.KeyState.RELEASED);
+            this._virtualKeyboard.notify_keyval(t, Clutter.KEY_Control_L, Clutter.KeyState.RELEASED);
+        } catch (e) {
+            console.error(`ProClip auto-paste failed: ${e.message}`);
+        }
+    }
+
+    _transferSelectionBytes(selection, mime) {
+        return new Promise(resolve => {
+            const out = Gio.MemoryOutputStream.new_resizable();
+            selection.transfer_async(
+                Meta.SelectionType.SELECTION_CLIPBOARD,
+                mime,
+                -1,
+                out,
+                null,
+                (_s, res) => {
+                    try {
+                        selection.transfer_finish(res);
+                        out.close(null);
+                        const bytes = out.steal_as_bytes().get_data();
+                        resolve(bytes && bytes.length > 0 ? bytes : null);
+                    } catch (_err) {
+                        try {
+                            out.close(null);
+                        } catch (_ignore) {
+                        }
+                        resolve(null);
+                    }
+                }
+            );
+        });
+    }
+
+    _getClipboardTextFallback() {
+        return new Promise(resolve => {
+            St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_cb, text) => {
+                resolve(text || null);
+            });
+        });
+    }
+
+    async _captureClipboard({fromOpen = false} = {}) {
+        const selection = global.display.get_selection();
+        const mimes = selection.get_mimetypes(Meta.SelectionType.SELECTION_CLIPBOARD) || [];
+        const textMime = findTextMime(mimes);
+        const imgMime = this._settings.get_boolean('capture-images') ? findImageMime(mimes) : null;
+
+        if (imgMime && !textMime) {
+            const bytes = await this._transferSelectionBytes(selection, imgMime);
+            if (!bytes || bytes.length === 0)
+                return false;
+            if (this._isRestoredEcho(null, bytes.length))
+                return false;
+            await ipcRequest({
+                cmd: 'ingest',
+                mime_type: imgMime,
+                payload: Array.from(bytes),
+            });
+            if (!fromOpen)
+                this._overlay?.refreshIfOpen();
+            return true;
+        }
+
+        let text = null;
+        if (textMime) {
+            const bytes = await this._transferSelectionBytes(selection, textMime);
+            if (bytes && bytes.length > 0)
+                text = new TextDecoder('utf-8', {fatal: false}).decode(bytes);
+        }
+        if (!text)
+            text = await this._getClipboardTextFallback();
+
+        if (!text || !text.trim())
+            return false;
+        if (this._isRestoredEcho(text, -1))
+            return false;
+
+        if (fromOpen && this._overlay?._entries?.length > 0) {
+            const top = this._overlay._entries[0];
+            if (top.preview === text.replace(/\s+/g, ' ').slice(0, 120) &&
+                top.byte_size === new TextEncoder().encode(text).length) {
+                return false;
+            }
+        }
+
+        const payload = Array.from(new TextEncoder().encode(text));
+        await ipcRequest({
+            cmd: 'ingest',
+            mime_type: 'text/plain;charset=utf-8',
+            payload,
+        });
+        if (!fromOpen)
+            this._overlay?.refreshIfOpen();
+        return true;
+    }
+
+    async _syncClipboardOnOpen() {
+        if (this._pendingIngest) {
+            try {
+                await this._pendingIngest;
+            } catch (_e) {
+            }
+        }
+        return this._captureClipboard({fromOpen: true});
+    }
+
+    _setupClipboardListener() {
+        const selection = global.display.get_selection();
+        this._selectionOwnerId = selection.connect('owner-changed', (_sel, selType, source) => {
+            if (selType !== Meta.SelectionType.SELECTION_CLIPBOARD)
+                return;
+            if (!source)
+                return;
+
+            const task = this._captureClipboard({fromOpen: false}).catch(e => {
+                console.error(`ProClip clipboard capture failed: ${e.message}`);
+                return false;
+            });
+            this._pendingIngest = task;
+            task.finally(() => {
+                if (this._pendingIngest === task)
+                    this._pendingIngest = null;
+            });
+        });
+    }
+
+    destroy() {
+        if (this._selectionOwnerId) {
+            global.display.get_selection().disconnect(this._selectionOwnerId);
+            this._selectionOwnerId = 0;
+        }
+        if (this._pasteTimeoutId) {
+            GLib.source_remove(this._pasteTimeoutId);
+            this._pasteTimeoutId = 0;
+        }
+        if (this._overlay) {
+            this._overlay.destroy();
+            this._overlay = null;
+        }
+        this._virtualKeyboard = null;
+        super.destroy();
+    }
+});
+
+export default class ProClipExtension extends Extension {
+    _usesSuperV() {
+        if (!this._settings)
+            return false;
+        const keys = [
+            ...this._settings.get_strv('toggle-history-shortcut'),
+            ...this._settings.get_strv('toggle-pinned-shortcut'),
+            ...this._settings.get_strv('toggle-expand-shortcut'),
+        ];
+        return keys.some(k => k.toLowerCase() === '<super>v');
+    }
+
+    _syncConflictingKeybinding() {
+        try {
+            if (!this._usesSuperV()) {
+                this._restoreConflictingKeybinding();
+                return;
+            }
+            const shellSettings = new Gio.Settings({
+                schema_id: 'org.gnome.shell.keybindings',
+            });
+            const current = shellSettings.get_strv('toggle-message-tray');
+            if (current.some(k => k.toLowerCase() === '<super>v')) {
+                if (!this._savedTrayShortcuts)
+                    this._savedTrayShortcuts = current;
+                shellSettings.set_strv(
+                    'toggle-message-tray',
+                    current.filter(k => k.toLowerCase() !== '<super>v')
+                );
+            }
+        } catch (e) {
+            console.error(`ProClip shortcut conflict check failed: ${e.message}`);
+        }
+    }
+
+    _restoreConflictingKeybinding() {
+        if (!this._savedTrayShortcuts)
+            return;
+        try {
+            const shellSettings = new Gio.Settings({
+                schema_id: 'org.gnome.shell.keybindings',
+            });
+            shellSettings.set_strv('toggle-message-tray', this._savedTrayShortcuts);
+        } catch (_e) {
+        }
+        this._savedTrayShortcuts = null;
+    }
+
+    enable() {
+        this._settings = this.getSettings();
+        this._savedTrayShortcuts = null;
+        this._syncConflictingKeybinding();
+        this._shortcutChangedIds = [
+            'changed::toggle-history-shortcut',
+            'changed::toggle-pinned-shortcut',
+            'changed::toggle-expand-shortcut',
+        ].map(sig => this._settings.connect(sig, () => this._syncConflictingKeybinding()));
+
+        this._indicator = new ProClipIndicator(this);
+        Main.panel.addToStatusArea(this.uuid, this._indicator);
+
+        Main.wm.addKeybinding(
+            'toggle-history-shortcut',
+            this._settings,
+            Meta.KeyBindingFlags.NONE,
+            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+            () => this._indicator?.toggleMode('history')
+        );
+
+        Main.wm.addKeybinding(
+            'toggle-pinned-shortcut',
+            this._settings,
+            Meta.KeyBindingFlags.NONE,
+            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+            () => this._indicator?.toggleMode('pinned')
+        );
+
+        Main.wm.addKeybinding(
+            'toggle-expand-shortcut',
+            this._settings,
+            Meta.KeyBindingFlags.NONE,
+            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+            () => this._indicator?.toggleMode('expand')
+        );
+    }
+
+    disable() {
+        if (this._shortcutChangedIds && this._settings) {
+            for (const id of this._shortcutChangedIds)
+                this._settings.disconnect(id);
+            this._shortcutChangedIds = [];
+        }
+        Main.wm.removeKeybinding('toggle-history-shortcut');
+        Main.wm.removeKeybinding('toggle-pinned-shortcut');
+        Main.wm.removeKeybinding('toggle-expand-shortcut');
+        this._restoreConflictingKeybinding();
+        if (this._indicator) {
+            this._indicator.destroy();
+            this._indicator = null;
+        }
+        this._settings = null;
+    }
+}
