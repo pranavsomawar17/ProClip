@@ -32,6 +32,18 @@ pub fn run_watch_loop(running: Arc<AtomicBool>) -> Result<()> {
 
     info!("proclipd started; watching Wayland clipboard via wl-paste --watch");
 
+    if is_gnome_session() && !wl_data_control_supported() {
+        info!(
+            "GNOME Wayland detected without wlr-data-control; \
+             relying on ProClip GNOME Shell extension over IPC"
+        );
+        while running.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(250));
+        }
+        info!("proclipd shutting down cleanly");
+        return Ok(());
+    }
+
     while running.load(Ordering::SeqCst) {
         let mut child = match Command::new("wl-paste")
             .arg("--no-newline")
@@ -126,13 +138,15 @@ pub fn ingest_via_state(
     mime_type: Option<String>,
     payload: Option<Vec<u8>>,
 ) -> Result<()> {
-    let offered_mimes = list_clipboard_mimes().unwrap_or_default();
-    let (mime, bytes) = match (mime_type, payload) {
-        (Some(m), Some(b)) if !b.is_empty() => (m, b),
-        _ => match resolve_clipboard_payload(&offered_mimes, Vec::new()) {
-            Some(pair) => pair,
-            None => return Ok(()),
-        },
+    let (mime, bytes, offered_mimes) = match (mime_type, payload) {
+        (Some(m), Some(b)) if !b.is_empty() => (m, b, Vec::new()),
+        _ => {
+            let mimes = list_clipboard_mimes().unwrap_or_default();
+            match resolve_clipboard_payload(&mimes, Vec::new()) {
+                Some((m, b)) => (m, b, mimes),
+                None => return Ok(()),
+            }
+        }
     };
 
     let content_hash = compute_hash(&mime, &bytes);
@@ -142,7 +156,10 @@ pub fn ingest_via_state(
     }
 
     let store = state.store.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-    if store.config().ignore_sensitive && sensitive::has_sensitive_mime(&offered_mimes) {
+    if !offered_mimes.is_empty()
+        && store.config().ignore_sensitive
+        && sensitive::has_sensitive_mime(&offered_mimes)
+    {
         debug!("sensitive MIME hint detected; skipping entry");
         return Ok(());
     }
@@ -292,4 +309,22 @@ fn sleep_interruptible(running: &AtomicBool, duration: Duration) {
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+fn is_gnome_session() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .or_else(|_| std::env::var("XDG_SESSION_DESKTOP"))
+        .map(|v| v.to_ascii_uppercase().contains("GNOME"))
+        .unwrap_or(false)
+}
+
+fn wl_data_control_supported() -> bool {
+    let Ok(output) = Command::new("wl-paste").arg("--list-types").output() else {
+        return false;
+    };
+    if output.status.success() {
+        return true;
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    !stderr.contains("data-control") && !stderr.contains("not supported")
 }

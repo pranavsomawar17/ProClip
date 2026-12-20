@@ -83,8 +83,6 @@ The installer builds optimized release binaries, installs them to `~/.local/bin/
 | **Arch** | `sudo pacman -S rust wl-clipboard wtype python-gobject gtk4 gtk4-layer-shell` |
 | **Ubuntu/Debian** | `sudo apt install cargo wl-clipboard wtype python3-gi gir1.2-gtk-4.0 libgtk4-layer-shell0` |
 
-> **GNOME Wayland Users:** GNOME Shell does not expose `wlr-data-control` or `wlr-layer-shell`. `./install.sh` automatically installs the native **GNOME Shell Extension** (`contrib/gnome-extension/proclip@pranavsomawar17.github.io` for GNOME 45–51), which handles clipboard capture, `Super+V` / `Super+Shift+V`, popup UI, and `;trigger` auto-paste via `proclipd`. See [contrib/gnome-extension/README.md](contrib/gnome-extension/README.md) for packing/uploading to `extensions.gnome.org`.
-
 **2. Build and install:**
 
 ```bash
@@ -364,8 +362,7 @@ paste_delay_ms = 50
 | **proclip-core** | ✅ | ✅ | ✅ |
 | **proclip CLI** | ✅ | ✅ | ✅ |
 | **proclipd daemon** | ✅ | ❌ (proclip-win handles it) | ❌ |
-| **proclip-ui (GTK4)** | ✅ (wlroots/Hyprland/Sway) | ❌ (proclip-win replaces it) | ❌ |
-| **GNOME Shell Extension** | ✅ (GNOME 45–51) | ❌ | ❌ |
+| **proclip-ui (GTK4)** | ✅ | ❌ (proclip-win replaces it) | ❌ |
 | **proclip-win.exe** | ❌ | ✅ | ❌ |
 | **wl-clipboard** | ✅ | ❌ | ❌ |
 | **wtype** | Optional (for auto-paste) | ❌ | ❌ |
