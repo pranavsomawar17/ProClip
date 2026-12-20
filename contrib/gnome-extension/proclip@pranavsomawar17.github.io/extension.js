@@ -10,7 +10,39 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
-import * as Util from 'resource:///org/gnome/shell/misc/util.js';
+
+function setStyleClass(actor, className, active) {
+    if (!actor)
+        return;
+    if (active)
+        actor.add_style_class_name(className);
+    else
+        actor.remove_style_class_name(className);
+}
+
+function scrollActorIntoView(scrollView, actor) {
+    try {
+        const adjustment = scrollView.vadjustment || scrollView.get_vadjustment?.();
+        if (!adjustment)
+            return;
+        const [value, , , , , pageSize] = adjustment.get_values();
+        const box = actor.get_allocation_box();
+        let y1 = box.y1;
+        let y2 = box.y2;
+        let parent = actor.get_parent();
+        while (parent && parent !== scrollView) {
+            const pbox = parent.get_allocation_box();
+            y1 += pbox.y1;
+            y2 += pbox.y1;
+            parent = parent.get_parent();
+        }
+        if (y1 < value)
+            adjustment.set_value(y1);
+        else if (y2 > value + pageSize)
+            adjustment.set_value(Math.max(0, y2 - pageSize));
+    } catch (_e) {
+    }
+}
 
 const IMAGE_MIMES = [
     'image/gif',
@@ -325,6 +357,7 @@ class ProClipOverlay extends St.Widget {
         this._selectedEntry = null;
         this._entryCache = new Map();
         this._searchTimeoutId = 0;
+        this._focusIdleId = 0;
         this._suppressSearchChange = false;
         this._refreshSeq = 0;
         this._lastPointerX = -1;
@@ -345,7 +378,13 @@ class ProClipOverlay extends St.Widget {
             return Clutter.EVENT_PROPAGATE;
         });
 
-        this.connect('key-press-event', (_actor, event) => this._handleKeyPress(event));
+        this.connect('captured-event', (_actor, event) => {
+            if (!this.visible)
+                return Clutter.EVENT_PROPAGATE;
+            if (event.type() === Clutter.EventType.KEY_PRESS)
+                return this._handleKeyPress(event);
+            return Clutter.EVENT_PROPAGATE;
+        });
 
         Main.uiGroup.add_child(this);
     }
@@ -357,6 +396,7 @@ class ProClipOverlay extends St.Widget {
             reactive: true,
         });
         this.add_child(this._card);
+        global.focus_manager.add_group(this._card);
 
         // Header: Mode Tabs + Search + Settings
         const header = new St.BoxLayout({
@@ -368,6 +408,9 @@ class ProClipOverlay extends St.Widget {
         this._btnHistory = new St.Button({
             label: '📋 History',
             style_class: 'proclip-tab-btn active',
+            reactive: true,
+            can_focus: true,
+            track_hover: true,
         });
         this._btnHistory.connect('clicked', () => this.switchMode('history'));
         header.add_child(this._btnHistory);
@@ -375,6 +418,9 @@ class ProClipOverlay extends St.Widget {
         this._btnPinned = new St.Button({
             label: '📌 Pinned',
             style_class: 'proclip-tab-btn',
+            reactive: true,
+            can_focus: true,
+            track_hover: true,
         });
         this._btnPinned.connect('clicked', () => this.switchMode('pinned'));
         header.add_child(this._btnPinned);
@@ -382,6 +428,9 @@ class ProClipOverlay extends St.Widget {
         this._btnExpand = new St.Button({
             label: '⌨️ Expand',
             style_class: 'proclip-tab-btn',
+            reactive: true,
+            can_focus: true,
+            track_hover: true,
         });
         this._btnExpand.connect('clicked', () => this.switchMode('expand'));
         header.add_child(this._btnExpand);
@@ -405,9 +454,6 @@ class ProClipOverlay extends St.Widget {
                 return GLib.SOURCE_REMOVE;
             });
         });
-        this._searchEntry.clutter_text.connect('key-press-event', (_a, event) =>
-            this._handleKeyPress(event)
-        );
         header.add_child(this._searchEntry);
 
         this._expandHeaderSpacer = new St.Label({
@@ -421,6 +467,9 @@ class ProClipOverlay extends St.Widget {
 
         const prefsBtn = new St.Button({
             style_class: 'proclip-icon-btn',
+            reactive: true,
+            can_focus: true,
+            track_hover: true,
             child: new St.Icon({
                 icon_name: 'emblem-system-symbolic',
                 icon_size: 16,
@@ -476,11 +525,15 @@ class ProClipOverlay extends St.Widget {
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
+        this._previewMeta.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         previewHeader.add_child(this._previewMeta);
 
         this._copyBtn = new St.Button({
             label: '📋 Copy',
             style_class: 'proclip-action-btn',
+            reactive: true,
+            can_focus: true,
+            track_hover: true,
         });
         this._copyBtn.connect('clicked', () => this._activateSelected());
         previewHeader.add_child(this._copyBtn);
@@ -488,6 +541,9 @@ class ProClipOverlay extends St.Widget {
         this._pinBtn = new St.Button({
             label: '📌 Pin',
             style_class: 'proclip-action-btn',
+            reactive: true,
+            can_focus: true,
+            track_hover: true,
         });
         this._pinBtn.connect('clicked', () => this._togglePinSelected());
         previewHeader.add_child(this._pinBtn);
@@ -495,6 +551,9 @@ class ProClipOverlay extends St.Widget {
         this._delBtn = new St.Button({
             label: '🗑 Delete',
             style_class: 'proclip-action-btn',
+            reactive: true,
+            can_focus: true,
+            track_hover: true,
         });
         this._delBtn.connect('clicked', () => this._deleteSelected());
         previewHeader.add_child(this._delBtn);
@@ -510,6 +569,7 @@ class ProClipOverlay extends St.Widget {
         this._previewContent = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
+            y_expand: true,
         });
         this._previewScroll.set_child(this._previewContent);
 
@@ -517,7 +577,11 @@ class ProClipOverlay extends St.Widget {
             text: '',
             style_class: 'proclip-preview-text',
             x_expand: true,
+            x_align: Clutter.ActorAlign.FILL,
+            y_align: Clutter.ActorAlign.START,
         });
+        this._previewLabel.clutter_text.single_line_mode = false;
+        this._previewLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
         this._previewLabel.clutter_text.line_wrap = true;
         this._previewLabel.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
         this._previewContent.add_child(this._previewLabel);
@@ -553,13 +617,6 @@ class ProClipOverlay extends St.Widget {
         this._expKeyEntry.clutter_text.connect('activate', () => {
             this._expValEntry.grab_key_focus();
         });
-        this._expKeyEntry.clutter_text.connect('key-press-event', (_a, event) => {
-            if (event.get_key_symbol() === Clutter.KEY_Escape) {
-                this.close();
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
         expForm.add_child(this._expKeyEntry);
 
         this._expValEntry = new St.Entry({
@@ -569,18 +626,14 @@ class ProClipOverlay extends St.Widget {
             x_expand: true,
         });
         this._expValEntry.clutter_text.connect('activate', () => this._addExpansion());
-        this._expValEntry.clutter_text.connect('key-press-event', (_a, event) => {
-            if (event.get_key_symbol() === Clutter.KEY_Escape) {
-                this.close();
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
         expForm.add_child(this._expValEntry);
 
         const expAddBtn = new St.Button({
             label: '+ Add',
             style_class: 'proclip-tab-btn active',
+            reactive: true,
+            can_focus: true,
+            track_hover: true,
         });
         expAddBtn.connect('clicked', () => this._addExpansion());
         expForm.add_child(expAddBtn);
@@ -623,6 +676,20 @@ class ProClipOverlay extends St.Widget {
         );
     }
 
+    _focusTarget(actor) {
+        if (this._focusIdleId) {
+            GLib.source_remove(this._focusIdleId);
+            this._focusIdleId = 0;
+        }
+        actor.grab_key_focus();
+        this._focusIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._focusIdleId = 0;
+            if (this.visible)
+                actor.grab_key_focus();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     open(mode = 'history') {
         this._positionCentered();
         if (this._searchTimeoutId) {
@@ -640,7 +707,7 @@ class ProClipOverlay extends St.Widget {
 
         this.visible = true;
         if (!this._grab)
-            this._grab = Main.pushModal(this);
+            this._grab = Main.pushModal(this, {actionMode: Shell.ActionMode.SYSTEM_MODAL});
 
         this.switchMode(mode);
 
@@ -664,6 +731,10 @@ class ProClipOverlay extends St.Widget {
             GLib.source_remove(this._searchTimeoutId);
             this._searchTimeoutId = 0;
         }
+        if (this._focusIdleId) {
+            GLib.source_remove(this._focusIdleId);
+            this._focusIdleId = 0;
+        }
         if (this._grab) {
             Main.popModal(this._grab);
             this._grab = null;
@@ -684,9 +755,9 @@ class ProClipOverlay extends St.Widget {
         this._viewMode = mode;
         this._selectedIndex = 0;
 
-        this._btnHistory.toggle_style_class('active', mode === 'history');
-        this._btnPinned.toggle_style_class('active', mode === 'pinned');
-        this._btnExpand.toggle_style_class('active', mode === 'expand');
+        setStyleClass(this._btnHistory, 'active', mode === 'history');
+        setStyleClass(this._btnPinned, 'active', mode === 'pinned');
+        setStyleClass(this._btnExpand, 'active', mode === 'expand');
 
         const isExpand = mode === 'expand';
         this._searchEntry.visible = !isExpand;
@@ -700,10 +771,10 @@ class ProClipOverlay extends St.Widget {
 
         if (isExpand) {
             this._refreshExpansions();
-            this._expKeyEntry.grab_key_focus();
+            this._focusTarget(this._expKeyEntry);
         } else {
             this._refreshEntries();
-            this._searchEntry.grab_key_focus();
+            this._focusTarget(this._searchEntry);
         }
     }
 
@@ -722,15 +793,15 @@ class ProClipOverlay extends St.Widget {
         if (this._viewMode === 'expand')
             return Clutter.EVENT_PROPAGATE;
 
-        if (sym === Clutter.KEY_Down) {
+        if (sym === Clutter.KEY_Down || sym === Clutter.KEY_KP_Down) {
             this._moveSelection(1);
             return Clutter.EVENT_STOP;
         }
-        if (sym === Clutter.KEY_Up) {
+        if (sym === Clutter.KEY_Up || sym === Clutter.KEY_KP_Up) {
             this._moveSelection(-1);
             return Clutter.EVENT_STOP;
         }
-        if (sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter) {
+        if (sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter || sym === Clutter.KEY_ISO_Enter) {
             this._activateSelected();
             return Clutter.EVENT_STOP;
         }
@@ -820,6 +891,9 @@ class ProClipOverlay extends St.Widget {
         this._entries.forEach((item, idx) => {
             const row = new St.Button({
                 style_class: idx === this._selectedIndex ? 'proclip-row selected' : 'proclip-row',
+                reactive: true,
+                can_focus: false,
+                track_hover: true,
                 x_expand: true,
                 x_align: Clutter.ActorAlign.FILL,
             });
@@ -893,10 +967,10 @@ class ProClipOverlay extends St.Widget {
         this._selectedIndex = idx;
         const children = this._listBox.get_children();
         children.forEach((child, i) => {
-            child.toggle_style_class('selected', i === idx);
+            setStyleClass(child, 'selected', i === idx);
         });
         if (children[idx])
-            Util.ensureActorVisibleInScrollView(this._listScroll, children[idx]);
+            scrollActorIntoView(this._listScroll, children[idx]);
         this._updatePreview(this._entries[idx] || null);
     }
 
@@ -908,6 +982,7 @@ class ProClipOverlay extends St.Widget {
             this._pinBtn.visible = false;
             this._delBtn.visible = false;
             this._previewImage.visible = false;
+            this._previewLabel.visible = true;
             this._previewLabel.text = '';
             return;
         }
@@ -918,7 +993,7 @@ class ProClipOverlay extends St.Widget {
         this._pinBtn.visible = !isExp;
         this._delBtn.visible = !isExp;
         this._pinBtn.label = item.is_pinned ? '📌 Pinned' : '📌 Pin';
-        this._pinBtn.toggle_style_class('pinned', Boolean(item.is_pinned));
+        setStyleClass(this._pinBtn, 'pinned', Boolean(item.is_pinned));
 
         const rel = formatRelativeTime(item.last_used_at);
         const mime = item.mime_type || 'text/plain';
@@ -927,17 +1002,25 @@ class ProClipOverlay extends St.Widget {
             ? `⚡ Auto-Paste · ${item.trigger}`
             : `${mime}  •  ${size} B  •  ${rel}`;
 
+        // Show immediate preview text while fetching full entry from IPC
+        this._previewImage.visible = false;
+        this._previewLabel.visible = true;
+        this._previewLabel.text = item.text_content || item.preview || '';
+
         let resolved = item;
         if (item.id > 0 && item.text_content === undefined && !item.blob_path) {
             if (this._entryCache.has(item.id)) {
                 resolved = this._entryCache.get(item.id);
             } else {
-                const resp = await ipcRequest({cmd: 'get', id: item.id});
-                if (resp.type === 'entry' && resp.entry) {
-                    resolved = resp.entry;
-                    if (this._entryCache.size > 100)
-                        this._entryCache.clear();
-                    this._entryCache.set(item.id, resolved);
+                try {
+                    const resp = await ipcRequest({cmd: 'get', id: item.id});
+                    if (resp.type === 'entry' && resp.entry) {
+                        resolved = resp.entry;
+                        if (this._entryCache.size > 100)
+                            this._entryCache.clear();
+                        this._entryCache.set(item.id, resolved);
+                    }
+                } catch (_e) {
                 }
             }
             if (this._selectedEntry?.id !== item.id)
