@@ -273,12 +273,10 @@ class LocalStore {
     }
 }
 
-const localStore = new LocalStore();
-
-async function ipcRequest(payload) {
+async function ipcRequest(payload, localStore = null) {
     const sockPath = getSocketPath();
     if (!GLib.file_test(sockPath, GLib.FileTest.EXISTS))
-        return localStore.handle(payload);
+        return localStore ? localStore.handle(payload) : {type: 'error', message: 'proclipd unavailable'};
 
     const resp = await new Promise(resolve => {
         const client = new Gio.SocketClient();
@@ -328,13 +326,23 @@ async function ipcRequest(payload) {
     });
 
     if (resp._offline)
-        return localStore.handle(payload);
+        return localStore ? localStore.handle(payload) : {type: 'error', message: resp.message};
     return resp;
 }
 
+const THEME_CLASSES = ['theme-kanagawa', 'theme-midnight', 'theme-catppuccin', 'theme-nord', 'theme-light'];
+const SIZE_CLASSES = ['size-compact', 'size-default', 'size-large'];
+const FONT_CLASSES = ['font-small', 'font-default', 'font-large'];
+const CORNER_CLASSES = ['corners-rounded', 'corners-subtle', 'corners-square'];
+const SIZE_DIMENSIONS = {
+    compact: [640, 400],
+    default: [760, 470],
+    large: [920, 560],
+};
+
 const ProClipOverlay = GObject.registerClass(
 class ProClipOverlay extends St.Widget {
-    _init(extension, onCopyEntry, onTriggerExpansion, onSyncClipboard) {
+    _init(extension, localStore, onCopyEntry, onTriggerExpansion, onSyncClipboard) {
         super._init({
             style_class: 'proclip-backdrop',
             reactive: true,
@@ -344,6 +352,7 @@ class ProClipOverlay extends St.Widget {
         });
 
         this._extension = extension;
+        this._localStore = localStore;
         this._settings = extension.getSettings();
         this._onCopyEntry = onCopyEntry;
         this._onTriggerExpansion = onTriggerExpansion;
@@ -363,30 +372,68 @@ class ProClipOverlay extends St.Widget {
         this._lastPointerX = -1;
         this._lastPointerY = -1;
 
-        this._buildCard();
+        this.add_constraint(new Clutter.BindConstraint({
+            source: global.stage,
+            coordinate: Clutter.BindCoordinate.ALL,
+        }));
 
-        // Click anywhere outside the centered card to close
-        this.connect('button-press-event', (_actor, event) => {
-            const [x, y] = event.get_coords();
-            const [cx, cy] = this._card.get_transformed_position();
-            const [cw, ch] = this._card.get_transformed_size();
-            const inside = x >= cx && x <= cx + cw && y >= cy && y <= cy + ch;
-            if (!inside) {
-                this.close();
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
+        this._buildCard();
+        this._applyAppearance();
+
+        this._appearanceSignalIds = [
+            'changed::theme-preset',
+            'changed::popup-size',
+            'changed::font-size',
+            'changed::corner-style',
+            'changed::backdrop-dim',
+        ].map(sig => this._settings.connect(sig, () => this._applyAppearance()));
 
         this.connect('captured-event', (_actor, event) => {
             if (!this.visible)
                 return Clutter.EVENT_PROPAGATE;
-            if (event.type() === Clutter.EventType.KEY_PRESS)
+            const type = event.type();
+            if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.TOUCH_BEGIN) {
+                const [x, y] = event.get_coords();
+                const [cx, cy] = this._card.get_transformed_position();
+                const [cw, ch] = this._card.get_transformed_size();
+                const inside = x >= cx && x <= cx + cw && y >= cy && y <= cy + ch;
+                if (!inside) {
+                    this.close();
+                    return Clutter.EVENT_STOP;
+                }
+                return Clutter.EVENT_PROPAGATE;
+            }
+            if (type === Clutter.EventType.KEY_PRESS)
                 return this._handleKeyPress(event);
             return Clutter.EVENT_PROPAGATE;
         });
 
         Main.uiGroup.add_child(this);
+    }
+
+    _ipc(payload) {
+        return ipcRequest(payload, this._localStore);
+    }
+
+    _applyAppearance() {
+        const theme = this._settings.get_string('theme-preset');
+        const size = this._settings.get_string('popup-size');
+        const font = this._settings.get_string('font-size');
+        const corners = this._settings.get_string('corner-style');
+        const dim = this._settings.get_boolean('backdrop-dim');
+
+        for (const cls of THEME_CLASSES)
+            setStyleClass(this._card, cls, cls === `theme-${theme}`);
+        for (const cls of SIZE_CLASSES)
+            setStyleClass(this._card, cls, cls === `size-${size}`);
+        for (const cls of FONT_CLASSES)
+            setStyleClass(this._card, cls, cls === `font-${font}`);
+        for (const cls of CORNER_CLASSES)
+            setStyleClass(this._card, cls, cls === `corners-${corners}`);
+        setStyleClass(this, 'no-dim', !dim);
+
+        if (this.visible)
+            this._positionCentered();
     }
 
     _buildCard() {
@@ -665,14 +712,14 @@ class ProClipOverlay extends St.Widget {
         const monitor = Main.layoutManager.currentMonitor || Main.layoutManager.primaryMonitor;
         if (!monitor)
             return;
-        this.set_position(monitor.x, monitor.y);
-        this.set_size(monitor.width, monitor.height);
-        const cardW = Math.min(760, Math.max(360, monitor.width - 32));
-        const cardH = Math.min(470, Math.max(280, monitor.height - 32));
+        const sizeKey = this._settings.get_string('popup-size');
+        const [targetW, targetH] = SIZE_DIMENSIONS[sizeKey] || SIZE_DIMENSIONS.default;
+        const cardW = Math.min(targetW, Math.max(360, monitor.width - 32));
+        const cardH = Math.min(targetH, Math.max(280, monitor.height - 32));
         this._card.set_size(cardW, cardH);
         this._card.set_position(
-            Math.max(16, Math.floor((monitor.width - cardW) / 2)),
-            Math.max(16, Math.floor((monitor.height - cardH) / 2))
+            monitor.x + Math.max(16, Math.floor((monitor.width - cardW) / 2)),
+            monitor.y + Math.max(16, Math.floor((monitor.height - cardH) / 2))
         );
     }
 
@@ -691,6 +738,7 @@ class ProClipOverlay extends St.Widget {
     }
 
     open(mode = 'history') {
+        this._applyAppearance();
         this._positionCentered();
         if (this._searchTimeoutId) {
             GLib.source_remove(this._searchTimeoutId);
@@ -707,7 +755,7 @@ class ProClipOverlay extends St.Widget {
 
         this.visible = true;
         if (!this._grab)
-            this._grab = Main.pushModal(this, {actionMode: Shell.ActionMode.SYSTEM_MODAL});
+            this._grab = Main.pushModal(this, {actionMode: Shell.ActionMode.POPUP});
 
         this.switchMode(mode);
 
@@ -824,7 +872,7 @@ class ProClipOverlay extends St.Widget {
 
         const combined = [];
         if (query.startsWith(';')) {
-            const expResp = await ipcRequest({cmd: 'expand_list', only_enabled: true});
+            const expResp = await this._ipc({cmd: 'expand_list', only_enabled: true});
             if (seq !== this._refreshSeq)
                 return;
             if (expResp.type === 'expansions') {
@@ -852,7 +900,7 @@ class ProClipOverlay extends St.Widget {
             ? {cmd: 'search', query, pinned: pinnedFilter, kind: null, limit: maxItems, full: false}
             : {cmd: 'list', pinned: pinnedFilter, kind: null, limit: maxItems, offset: 0, full: false};
 
-        const resp = await ipcRequest(req);
+        const resp = await this._ipc(req);
         if (seq !== this._refreshSeq)
             return;
         if (resp.type === 'error') {
@@ -1013,7 +1061,7 @@ class ProClipOverlay extends St.Widget {
                 resolved = this._entryCache.get(item.id);
             } else {
                 try {
-                    const resp = await ipcRequest({cmd: 'get', id: item.id});
+                    const resp = await this._ipc({cmd: 'get', id: item.id});
                     if (resp.type === 'entry' && resp.entry) {
                         resolved = resp.entry;
                         if (this._entryCache.size > 100)
@@ -1051,7 +1099,7 @@ class ProClipOverlay extends St.Widget {
             return;
         }
         const entry = this._entryCache.get(item.id) ||
-            (await ipcRequest({cmd: 'get', id: item.id})).entry;
+            (await this._ipc({cmd: 'get', id: item.id})).entry;
         this.close();
         if (entry)
             this._onCopyEntry(entry);
@@ -1061,7 +1109,7 @@ class ProClipOverlay extends St.Widget {
         const item = this._entries[this._selectedIndex];
         if (!item || item.is_expansion)
             return;
-        await ipcRequest({cmd: item.is_pinned ? 'unpin' : 'pin', id: item.id});
+        await this._ipc({cmd: item.is_pinned ? 'unpin' : 'pin', id: item.id});
         this._entryCache.delete(item.id);
         await this._refreshEntries(this._selectedIndex);
         if (this.visible && this._viewMode !== 'expand')
@@ -1072,7 +1120,7 @@ class ProClipOverlay extends St.Widget {
         const item = this._entries[this._selectedIndex];
         if (!item || item.is_expansion)
             return;
-        await ipcRequest({cmd: 'delete', id: item.id});
+        await this._ipc({cmd: 'delete', id: item.id});
         this._entryCache.delete(item.id);
         await this._refreshEntries(this._selectedIndex);
         if (this.visible && this._viewMode !== 'expand')
@@ -1080,7 +1128,7 @@ class ProClipOverlay extends St.Widget {
     }
 
     async _refreshExpansions() {
-        const resp = await ipcRequest({cmd: 'expand_list', only_enabled: false});
+        const resp = await this._ipc({cmd: 'expand_list', only_enabled: false});
         if (resp.type === 'error') {
             this._renderListMessage(
                 this._expListBox,
@@ -1119,7 +1167,7 @@ class ProClipOverlay extends St.Widget {
                 child: new St.Icon({icon_name: 'user-trash-symbolic', icon_size: 14}),
             });
             delBtn.connect('clicked', async () => {
-                await ipcRequest({cmd: 'expand_remove', trigger: exp.trigger});
+                await this._ipc({cmd: 'expand_remove', trigger: exp.trigger});
                 this._refreshExpansions();
             });
             row.add_child(delBtn);
@@ -1133,7 +1181,7 @@ class ProClipOverlay extends St.Widget {
         const replacement = this._expValEntry.get_text();
         if (!trigger || !replacement.trim())
             return;
-        await ipcRequest({cmd: 'expand_add', trigger, replacement});
+        await this._ipc({cmd: 'expand_add', trigger, replacement});
         this._expKeyEntry.set_text('');
         this._expValEntry.set_text('');
         this._refreshExpansions();
@@ -1142,6 +1190,15 @@ class ProClipOverlay extends St.Widget {
 
     destroy() {
         this.close();
+        if (this._appearanceSignalIds && this._settings) {
+            for (const id of this._appearanceSignalIds)
+                this._settings.disconnect(id);
+            this._appearanceSignalIds = [];
+        }
+        try {
+            global.focus_manager.remove_group?.(this._card);
+        } catch (_e) {
+        }
         this._entryCache.clear();
         Main.uiGroup.remove_child(this);
         super.destroy();
@@ -1150,9 +1207,10 @@ class ProClipOverlay extends St.Widget {
 
 const ProClipIndicator = GObject.registerClass(
 class ProClipIndicator extends PanelMenu.Button {
-    _init(extension) {
+    _init(extension, localStore) {
         super._init(0.0, 'ProClip', true);
         this._extension = extension;
+        this._localStore = localStore;
         this._settings = extension.getSettings();
         this._pasteTimeoutId = 0;
         this._restoredText = null;
@@ -1168,13 +1226,22 @@ class ProClipIndicator extends PanelMenu.Button {
 
         this._overlay = new ProClipOverlay(
             extension,
+            localStore,
             entry => this._copyEntryToClipboard(entry),
             exp => this._triggerExpansion(exp),
             () => this._syncClipboardOnOpen()
         );
 
+        this.visible = this._settings.get_boolean('show-indicator');
+        this._showIndicatorId = this._settings.connect('changed::show-indicator', () => {
+            this.visible = this._settings.get_boolean('show-indicator');
+        });
+
         this.connect('button-press-event', () => {
-            this._overlay.toggle('history');
+            if (this._overlay.visible)
+                this._overlay.close();
+            else
+                this._overlay.open('history');
             return Clutter.EVENT_STOP;
         });
 
@@ -1309,7 +1376,7 @@ class ProClipIndicator extends PanelMenu.Button {
                 cmd: 'ingest',
                 mime_type: imgMime,
                 payload: Array.from(bytes),
-            });
+            }, this._localStore);
             if (!fromOpen)
                 this._overlay?.refreshIfOpen();
             return true;
@@ -1342,7 +1409,7 @@ class ProClipIndicator extends PanelMenu.Button {
             cmd: 'ingest',
             mime_type: 'text/plain;charset=utf-8',
             payload,
-        });
+        }, this._localStore);
         if (!fromOpen)
             this._overlay?.refreshIfOpen();
         return true;
@@ -1379,6 +1446,10 @@ class ProClipIndicator extends PanelMenu.Button {
     }
 
     destroy() {
+        if (this._showIndicatorId && this._settings) {
+            this._settings.disconnect(this._showIndicatorId);
+            this._showIndicatorId = 0;
+        }
         if (this._selectionOwnerId) {
             global.display.get_selection().disconnect(this._selectionOwnerId);
             this._selectionOwnerId = 0;
@@ -1446,6 +1517,7 @@ export default class ProClipExtension extends Extension {
 
     enable() {
         this._settings = this.getSettings();
+        this._localStore = new LocalStore();
         this._savedTrayShortcuts = null;
         this._syncConflictingKeybinding();
         this._shortcutChangedIds = [
@@ -1454,30 +1526,36 @@ export default class ProClipExtension extends Extension {
             'changed::toggle-expand-shortcut',
         ].map(sig => this._settings.connect(sig, () => this._syncConflictingKeybinding()));
 
-        this._indicator = new ProClipIndicator(this);
+        this._indicator = new ProClipIndicator(this, this._localStore);
         Main.panel.addToStatusArea(this.uuid, this._indicator);
+
+        const actionModes =
+            Shell.ActionMode.NORMAL |
+            Shell.ActionMode.OVERVIEW |
+            Shell.ActionMode.POPUP |
+            Shell.ActionMode.SYSTEM_MODAL;
 
         Main.wm.addKeybinding(
             'toggle-history-shortcut',
             this._settings,
-            Meta.KeyBindingFlags.NONE,
-            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+            actionModes,
             () => this._indicator?.toggleMode('history')
         );
 
         Main.wm.addKeybinding(
             'toggle-pinned-shortcut',
             this._settings,
-            Meta.KeyBindingFlags.NONE,
-            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+            actionModes,
             () => this._indicator?.toggleMode('pinned')
         );
 
         Main.wm.addKeybinding(
             'toggle-expand-shortcut',
             this._settings,
-            Meta.KeyBindingFlags.NONE,
-            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+            actionModes,
             () => this._indicator?.toggleMode('expand')
         );
     }
@@ -1496,6 +1574,7 @@ export default class ProClipExtension extends Extension {
             this._indicator.destroy();
             this._indicator = null;
         }
+        this._localStore = null;
         this._settings = null;
     }
 }

@@ -105,12 +105,159 @@ export default class ProClipPreferences extends ExtensionPreferences {
             'Toggle the ProClip text expansion editor'
         ));
 
+        // ── Page 2: Appearance ──────────────────────────────────────────
+        const appearancePage = new Adw.PreferencesPage({
+            title: 'Appearance',
+            icon_name: 'preferences-desktop-theme-symbolic',
+        });
+        window.add(appearancePage);
+
+        const lookGroup = new Adw.PreferencesGroup({
+            title: 'Look & Feel',
+            description: 'Customize the ProClip popup GUI colors, size, typography, and corners.',
+        });
+        appearancePage.add(lookGroup);
+
+        lookGroup.add(this._makeChoiceRow(
+            settings,
+            signalIds,
+            'theme-preset',
+            'Color theme',
+            'Color palette for the popup window and selection highlight',
+            [
+                {value: 'kanagawa', label: 'Kanagawa Dark'},
+                {value: 'midnight', label: 'Midnight Blue'},
+                {value: 'catppuccin', label: 'Catppuccin Mocha'},
+                {value: 'nord', label: 'Nord Slate'},
+                {value: 'light', label: 'Light Clean'},
+            ]
+        ));
+
+        lookGroup.add(this._makeChoiceRow(
+            settings,
+            signalIds,
+            'popup-size',
+            'Popup size',
+            'Dimensions of the centered clipboard popup',
+            [
+                {value: 'compact', label: 'Compact (640 × 400)'},
+                {value: 'default', label: 'Default (760 × 470)'},
+                {value: 'large', label: 'Large (920 × 560)'},
+            ]
+        ));
+
+        lookGroup.add(this._makeChoiceRow(
+            settings,
+            signalIds,
+            'font-size',
+            'Text size',
+            'Font size for clipboard list entries and preview text',
+            [
+                {value: 'small', label: 'Small'},
+                {value: 'default', label: 'Default'},
+                {value: 'large', label: 'Large'},
+            ]
+        ));
+
+        lookGroup.add(this._makeChoiceRow(
+            settings,
+            signalIds,
+            'corner-style',
+            'Corner style',
+            'Border radius of the popup card and inner controls',
+            [
+                {value: 'rounded', label: 'Rounded'},
+                {value: 'subtle', label: 'Subtle'},
+                {value: 'square', label: 'Square'},
+            ]
+        ));
+
+        const visibilityGroup = new Adw.PreferencesGroup({
+            title: 'Visibility',
+        });
+        appearancePage.add(visibilityGroup);
+
+        const showIndicatorRow = new Adw.SwitchRow({
+            title: 'Show top bar icon',
+            subtitle: 'Display the ProClip clipboard button in the GNOME top panel',
+        });
+        settings.bind('show-indicator', showIndicatorRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        visibilityGroup.add(showIndicatorRow);
+
+        const backdropDimRow = new Adw.SwitchRow({
+            title: 'Dim background behind popup',
+            subtitle: 'Subtly darken the screen behind the centered ProClip card',
+        });
+        settings.bind('backdrop-dim', backdropDimRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        visibilityGroup.add(backdropDimRow);
+
+        const resetGroup = new Adw.PreferencesGroup();
+        appearancePage.add(resetGroup);
+
+        const resetRow = new Adw.ActionRow({
+            title: 'Reset appearance to defaults',
+            subtitle: 'Restore default Kanagawa Dark theme, size, corners, and visibility',
+        });
+        const resetAppearanceBtn = new Gtk.Button({
+            label: 'Reset',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['destructive-action'],
+        });
+        resetAppearanceBtn.connect('clicked', () => {
+            for (const k of [
+                'theme-preset',
+                'popup-size',
+                'font-size',
+                'corner-style',
+                'show-indicator',
+                'backdrop-dim',
+            ])
+                settings.reset(k);
+        });
+        resetRow.add_suffix(resetAppearanceBtn);
+        resetGroup.add(resetRow);
+
         window.connect('close-request', () => {
             for (const id of signalIds)
                 settings.disconnect(id);
             signalIds.length = 0;
             return false;
         });
+    }
+
+    _makeChoiceRow(settings, signalIds, key, title, subtitle, options) {
+        const model = Gtk.StringList.new(options.map(o => o.label));
+        const current = settings.get_string(key);
+        const initialIdx = Math.max(0, options.findIndex(o => o.value === current));
+
+        const row = new Adw.ComboRow({
+            title,
+            subtitle,
+            model,
+            selected: initialIdx,
+        });
+
+        let updating = false;
+        row.connect('notify::selected', () => {
+            if (updating)
+                return;
+            const opt = options[row.get_selected()];
+            if (opt)
+                settings.set_string(key, opt.value);
+        });
+
+        const sigId = settings.connect(`changed::${key}`, () => {
+            const val = settings.get_string(key);
+            const idx = options.findIndex(o => o.value === val);
+            if (idx >= 0 && row.get_selected() !== idx) {
+                updating = true;
+                row.set_selected(idx);
+                updating = false;
+            }
+        });
+        signalIds.push(sigId);
+
+        return row;
     }
 
     _makeShortcutRow(parentWindow, settings, signalIds, key, title, subtitle) {

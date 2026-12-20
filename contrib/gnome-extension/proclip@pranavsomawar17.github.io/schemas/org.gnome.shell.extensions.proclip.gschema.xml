@@ -48,5 +48,64 @@
       <description>Global shortcut to toggle ProClip text expansion editor and snippets.</description>
     </key>
 
+    <!-- ── Appearance ────────────────────────────────────────────────── -->
+    <key name="theme-preset" type="s">
+      <default>'kanagawa'</default>
+      <choices>
+        <choice value='kanagawa'/>
+        <choice value='midnight'/>
+        <choice value='catppuccin'/>
+        <choice value='nord'/>
+        <choice value='light'/>
+      </choices>
+      <summary>Color theme</summary>
+      <description>Visual color preset for the ProClip popup GUI.</description>
+    </key>
+
+    <key name="popup-size" type="s">
+      <default>'default'</default>
+      <choices>
+        <choice value='compact'/>
+        <choice value='default'/>
+        <choice value='large'/>
+      </choices>
+      <summary>Popup size</summary>
+      <description>Dimensions of the centered ProClip popup window.</description>
+    </key>
+
+    <key name="font-size" type="s">
+      <default>'default'</default>
+      <choices>
+        <choice value='small'/>
+        <choice value='default'/>
+        <choice value='large'/>
+      </choices>
+      <summary>Text size</summary>
+      <description>Text size for list entries and preview content.</description>
+    </key>
+
+    <key name="corner-style" type="s">
+      <default>'rounded'</default>
+      <choices>
+        <choice value='rounded'/>
+        <choice value='subtle'/>
+        <choice value='square'/>
+      </choices>
+      <summary>Corner style</summary>
+      <description>Border radius style for the ProClip popup card.</description>
+    </key>
+
+    <key name="show-indicator" type="b">
+      <default>true</default>
+      <summary>Show top bar icon</summary>
+      <description>Display the ProClip clipboard icon in the GNOME top panel.</description>
+    </key>
+
+    <key name="backdrop-dim" type="b">
+      <default>true</default>
+      <summary>Dim background behind popup</summary>
+      <description>Darken the background around the centered ProClip card when open.</description>
+    </key>
+
   </schema>
 </schemalist>

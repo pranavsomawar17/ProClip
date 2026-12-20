@@ -2,7 +2,8 @@
   "uuid": "proclip@pranavsomawar17.github.io",
   "name": "ProClip Clipboard Manager",
   "description": "Fast, privacy-first clipboard history, pinned snippets, and ;trigger text expansion powered by proclipd.",
-  "version": 1,
+  "version": 2,
+  "version-name": "0.2.0",
   "shell-version": [
     "45",
     "46",
