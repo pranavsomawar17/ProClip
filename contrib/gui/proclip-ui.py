@@ -56,6 +56,7 @@ import time  # noqa: E402
 import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
 
 try:
@@ -1032,7 +1033,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
     def trigger_expansion_and_close(self, trigger: str) -> None:
         resp = ipc_call({"cmd": "expand_trigger", "trigger": trigger, "paste": True})
         if resp.get("type") == "error":
-            cli_fallback(["expand", "trigger", trigger, "--paste"])
+            cli_fallback(["--direct", "expand", "trigger", trigger, "--paste"])
         self.close_cleanly()
 
     def on_exp_selection_changed(
@@ -1066,7 +1067,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
             return
         resp = ipc_call({"cmd": "copy", "id": entry_id, "paste": False})
         if resp.get("type") == "error":
-            cli_fallback(["copy", str(entry_id)])
+            cli_fallback(["--direct", "copy", str(entry_id)])
         self.close_cleanly()
 
     def move_selection(self, delta: int) -> None:
@@ -1205,25 +1206,38 @@ def _start_ui_socket_server(win: ProClipWindow) -> bool:
 
 
 def _ensure_wayland_display(timeout_secs: float = 25.0) -> bool:
-    """Wait for Wayland socket after reboot when systemd starts before compositor env."""
+    """Wait for Wayland socket and GTK display readiness after reboot."""
     runtime = _runtime_dir()
     deadline = time.monotonic() + timeout_secs
+    found = False
     while True:
         disp = os.environ.get("WAYLAND_DISPLAY")
         if disp and os.path.exists(os.path.join(runtime, disp)):
-            return True
-        if os.environ.get("DISPLAY") and not disp:
-            return True
-        try:
-            for name in sorted(os.listdir(runtime)):
-                if name.startswith("wayland-") and not name.endswith(".lock"):
-                    os.environ["WAYLAND_DISPLAY"] = name
-                    return True
-        except OSError:
-            pass
+            found = True
+        elif os.environ.get("DISPLAY") and not disp:
+            found = True
+        else:
+            try:
+                for name in sorted(os.listdir(runtime)):
+                    if re.fullmatch(r"wayland-\d+", name):
+                        os.environ["WAYLAND_DISPLAY"] = name
+                        found = True
+                        break
+            except OSError:
+                pass
+        if found:
+            break
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.25)
+
+    # Socket can appear briefly before the compositor accepts GTK connections.
+    gtk_deadline = min(deadline, time.monotonic() + 5.0)
+    while not Gtk.init_check():
+        if time.monotonic() >= gtk_deadline:
+            return False
+        time.sleep(0.2)
+    return True
 
 
 def main() -> int:
