@@ -1,12 +1,10 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use proclip_core::{
-    ipc as core_ipc, paste, Config, EntryKind, EntrySummary, Expansion, IpcRequest, IpcResponse,
-    ListFilter, Store,
+    ipc as core_ipc, paste, wayland as wl_env, Config, EntryKind, EntrySummary, Expansion,
+    IpcRequest, IpcResponse, ListFilter, Store,
 };
 use std::fs;
-use std::io::Write;
-use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum OutputFormat {
@@ -392,7 +390,7 @@ fn run_direct(store: &Store, command: Commands, format: OutputFormat) -> Result<
             } else {
                 bail!("entry {id} has neither text_content nor blob_path");
             };
-            restore_to_wayland(&entry.mime_type, &bytes)?;
+            wl_env::restore_to_wayland(&entry.mime_type, &bytes)?;
             if want_paste {
                 paste::trigger_auto_paste(store.config())?;
             }
@@ -438,7 +436,7 @@ fn run_direct(store: &Store, command: Commands, format: OutputFormat) -> Result<
                 if !exp.enabled {
                     bail!("expansion '{}' is disabled", exp.trigger);
                 }
-                restore_to_wayland("text/plain;charset=utf-8", exp.replacement.as_bytes())?;
+                wl_env::restore_to_wayland("text/plain;charset=utf-8", exp.replacement.as_bytes())?;
                 if want_paste || store.config().auto_paste {
                     paste::trigger_auto_paste(store.config())?;
                 }
@@ -573,27 +571,6 @@ fn print_expansion(exp: &Expansion, format: OutputFormat) -> Result<()> {
             let state = if exp.enabled { "enabled" } else { "disabled" };
             println!("{} ({state}) -> {}", exp.trigger, exp.replacement);
         }
-    }
-    Ok(())
-}
-
-fn restore_to_wayland(mime_type: &str, bytes: &[u8]) -> Result<()> {
-    let mut child = Command::new("wl-copy")
-        .arg("--type")
-        .arg(mime_type)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .context("failed to run wl-copy (is wl-clipboard installed?)")?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(bytes)?;
-    }
-
-    let status = child.wait()?;
-    if !status.success() {
-        bail!("wl-copy exited with status {status}");
     }
     Ok(())
 }

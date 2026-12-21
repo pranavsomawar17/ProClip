@@ -1,12 +1,11 @@
 use crate::wayland;
 use anyhow::{bail, Context, Result};
 use proclip_core::store::compute_hash;
-use proclip_core::{paste, IpcRequest, IpcResponse, ListFilter, Store};
+use proclip_core::{paste, wayland as wl_env, IpcRequest, IpcResponse, ListFilter, Store};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -189,8 +188,10 @@ fn dispatch_inner(req: IpcRequest, state: &DaemonState) -> Result<IpcResponse> {
                 bail!("entry {id} has neither text_content nor blob_path");
             };
 
-            state.mark_restored(entry.content_hash.clone());
-            restore_to_wayland(&entry.mime_type, &bytes)?;
+            let effective_mime = wl_env::normalize_copy_mime(&entry.mime_type);
+            let restore_hash = compute_hash(effective_mime, &bytes);
+            state.mark_restored(restore_hash);
+            wl_env::restore_to_wayland(effective_mime, &bytes)?;
             // Normal history & pinned entries only copy; auto-paste is reserved for explicit --paste or Expand.
             if want_paste {
                 thread::spawn(move || {
@@ -297,7 +298,7 @@ fn dispatch_inner(req: IpcRequest, state: &DaemonState) -> Result<IpcResponse> {
             let mime = "text/plain;charset=utf-8";
             let hash = compute_hash(mime, exp.replacement.as_bytes());
             state.mark_restored(hash);
-            restore_to_wayland(mime, exp.replacement.as_bytes())?;
+            wl_env::restore_to_wayland(mime, exp.replacement.as_bytes())?;
             if want_paste || cfg.auto_paste {
                 thread::spawn(move || {
                     if let Err(err) = paste::trigger_auto_paste(&cfg) {
@@ -310,25 +311,4 @@ fn dispatch_inner(req: IpcRequest, state: &DaemonState) -> Result<IpcResponse> {
             })
         }
     }
-}
-
-fn restore_to_wayland(mime_type: &str, bytes: &[u8]) -> Result<()> {
-    let mut child = Command::new("wl-copy")
-        .arg("--type")
-        .arg(mime_type)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .context("failed to run wl-copy (is wl-clipboard installed?)")?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(bytes)?;
-    }
-
-    let status = child.wait()?;
-    if !status.success() {
-        bail!("wl-copy exited with status {status}");
-    }
-    Ok(())
 }

@@ -6,6 +6,7 @@ pub mod model;
 pub mod paste;
 pub mod sensitive;
 pub mod store;
+pub mod wayland;
 
 pub use config::Config;
 pub use error::{ProClipError, Result};

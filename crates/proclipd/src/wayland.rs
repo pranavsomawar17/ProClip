@@ -1,13 +1,14 @@
 use crate::ipc::DaemonState;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use proclip_core::store::compute_hash;
+use proclip_core::wayland as wl_env;
 use proclip_core::{ipc as core_ipc, sensitive, Config, EntryKind, IpcRequest, Store};
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 const PREFERRED_IMAGE_MIMES: &[&str] = &[
@@ -27,8 +28,16 @@ const PREFERRED_TEXT_MIMES: &[&str] = &[
 
 /// Supervises `wl-paste --watch <self> --ingest` with zero idle polling and automatic restart.
 pub fn run_watch_loop(running: Arc<AtomicBool>) -> Result<()> {
-    let self_exe = std::env::current_exe().context("failed to resolve proclipd executable path")?;
+    let self_exe = std::env::current_exe()?;
     let mut backoff_secs = 1u64;
+
+    if let Some(disp) = wl_env::wait_for_wayland_display(&running, Duration::from_secs(30)) {
+        info!(wayland_display = %disp, "resolved Wayland compositor socket");
+    } else if !running.load(Ordering::SeqCst) {
+        return Ok(());
+    } else {
+        warn!("no active Wayland socket found after 30s; will keep probing in watch loop");
+    }
 
     info!("proclipd started; watching Wayland clipboard via wl-paste --watch");
 
@@ -45,20 +54,19 @@ pub fn run_watch_loop(running: Arc<AtomicBool>) -> Result<()> {
     }
 
     while running.load(Ordering::SeqCst) {
-        let mut child = match Command::new("wl-paste")
-            .arg("--no-newline")
+        let mut cmd = Command::new("wl-paste");
+        cmd.arg("--no-newline")
             .arg("--watch")
             .arg(&self_exe)
             .arg("--ingest")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-        {
-            Ok(c) => {
-                backoff_secs = 1;
-                c
-            }
+            .stderr(Stdio::inherit());
+        wl_env::apply_wayland_env(&mut cmd);
+
+        let started_at = Instant::now();
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
             Err(err) => {
                 warn!("failed to spawn wl-paste (is wl-clipboard installed?): {err}");
                 sleep_interruptible(&running, Duration::from_secs(backoff_secs));
@@ -78,6 +86,9 @@ pub fn run_watch_loop(running: Arc<AtomicBool>) -> Result<()> {
 
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    if started_at.elapsed() >= Duration::from_secs(2) {
+                        backoff_secs = 1;
+                    }
                     warn!("wl-paste watcher exited with status {status}; restarting in {backoff_secs}s");
                     break;
                 }
@@ -93,6 +104,7 @@ pub fn run_watch_loop(running: Arc<AtomicBool>) -> Result<()> {
 
         sleep_interruptible(&running, Duration::from_secs(backoff_secs));
         backoff_secs = (backoff_secs * 2).min(15);
+        let _ = wl_env::wait_for_wayland_display(&running, Duration::from_secs(5));
     }
 
     Ok(())
@@ -105,6 +117,13 @@ pub fn ingest_clipboard_event(config: Config) -> Result<()> {
     // Drain stdin so wl-paste does not receive SIGPIPE even if we skip storing.
     let mut stdin_buf = Vec::new();
     let _ = io::stdin().read_to_end(&mut stdin_buf);
+
+    if matches!(
+        std::env::var("CLIPBOARD_STATE").ok().as_deref(),
+        Some("nil") | Some("clear")
+    ) {
+        return Ok(());
+    }
 
     let socket_path = config.resolved_socket_path();
     let offered_mimes = list_clipboard_mimes().unwrap_or_default();
@@ -248,10 +267,16 @@ fn ingest_into_store(
 }
 
 fn list_clipboard_mimes() -> Result<Vec<String>> {
-    let output = Command::new("wl-paste")
-        .arg("--list-types")
-        .output()
-        .context("failed to run wl-paste --list-types")?;
+    let mut cmd = Command::new("wl-paste");
+    cmd.arg("--list-types");
+    wl_env::apply_wayland_env(&mut cmd);
+    let output = match wl_env::run_command_with_timeout(&mut cmd, Duration::from_secs(3)) {
+        Ok(out) => out,
+        Err(err) => {
+            warn!("wl-paste --list-types failed or timed out: {err}");
+            return Ok(Vec::new());
+        }
+    };
     if !output.status.success() {
         return Ok(Vec::new());
     }
@@ -289,12 +314,16 @@ fn select_text_mime(offered: &[String]) -> Option<String> {
 }
 
 fn read_clipboard_mime(mime: &str) -> Result<Vec<u8>> {
-    let output = Command::new("wl-paste")
-        .arg("--no-newline")
-        .arg("--type")
-        .arg(mime)
-        .output()
-        .with_context(|| format!("failed to read clipboard MIME {mime}"))?;
+    let mut cmd = Command::new("wl-paste");
+    cmd.arg("--no-newline").arg("--type").arg(mime);
+    wl_env::apply_wayland_env(&mut cmd);
+    let output = match wl_env::run_command_with_timeout(&mut cmd, Duration::from_secs(3)) {
+        Ok(out) => out,
+        Err(err) => {
+            warn!(mime = %mime, "wl-paste --type timed out or failed: {err}");
+            return Ok(Vec::new());
+        }
+    };
     if !output.status.success() {
         return Ok(Vec::new());
     }
@@ -319,7 +348,10 @@ fn is_gnome_session() -> bool {
 }
 
 fn wl_data_control_supported() -> bool {
-    let Ok(output) = Command::new("wl-paste").arg("--list-types").output() else {
+    let mut cmd = Command::new("wl-paste");
+    cmd.arg("--list-types");
+    wl_env::apply_wayland_env(&mut cmd);
+    let Ok(output) = wl_env::run_command_with_timeout(&mut cmd, Duration::from_secs(3)) else {
         return false;
     };
     if output.status.success() {

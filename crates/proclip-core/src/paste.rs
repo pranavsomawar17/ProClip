@@ -14,11 +14,13 @@ impl PasteBackend for WtypeBackend {
     }
 
     fn trigger_paste(&self) -> Result<()> {
-        let status = Command::new("wtype")
-            .args(["-M", "ctrl", "v", "-m", "ctrl"])
+        let mut cmd = Command::new("wtype");
+        cmd.args(["-M", "ctrl", "v", "-m", "ctrl"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::wayland::apply_wayland_env(&mut cmd);
+        let status = cmd
             .status()
             .map_err(|e| ProClipError::Ipc(format!("failed to run wtype: {e}")))?;
         if !status.success() {
