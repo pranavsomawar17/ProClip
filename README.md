@@ -417,3 +417,11 @@ paste_delay_ms = 50
 Distributed under the [MIT License](LICENSE).
 
 Made with ❤️ by [Pranav Somawar](https://github.com/pranavsomawar17)
+
+
+
+to do
+in windows app add clear glass improve looking
+in settings add drop down instead of click and apply 
+let user use multiple trigger like ; :
+in windows app after restarting it takes 30 to 40 second to start it should be fast 
