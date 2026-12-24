@@ -61,15 +61,17 @@ const ID_SET_BACKDROP_CB: usize = 302;
 const ID_SET_FONT_CB: usize = 303;
 const ID_SET_SIZE_CB: usize = 304;
 const ID_SET_CORNER_CB: usize = 305;
-const ID_SET_RESET_BTN: usize = 306;
-const ID_SET_STATUS: usize = 307;
-const ID_HELP_TITLE: usize = 308;
-const ID_HELP_TEXT: usize = 309;
-const ID_SET_LBL_THEME: usize = 310;
-const ID_SET_LBL_BACKDROP: usize = 311;
-const ID_SET_LBL_FONT: usize = 312;
-const ID_SET_LBL_SIZE: usize = 313;
-const ID_SET_LBL_CORNER: usize = 314;
+const ID_SET_AUTOSTART_CB: usize = 306;
+const ID_SET_RESET_BTN: usize = 307;
+const ID_SET_STATUS: usize = 308;
+const ID_HELP_TITLE: usize = 309;
+const ID_HELP_TEXT: usize = 310;
+const ID_SET_LBL_THEME: usize = 311;
+const ID_SET_LBL_BACKDROP: usize = 312;
+const ID_SET_LBL_FONT: usize = 313;
+const ID_SET_LBL_SIZE: usize = 314;
+const ID_SET_LBL_CORNER: usize = 315;
+const ID_SET_LBL_AUTOSTART: usize = 316;
 
 const VK_J: i32 = 0x4A;
 const VK_E: i32 = 0x45;
@@ -417,11 +419,13 @@ struct UiHandles {
     hwnd_set_font: HWND,
     hwnd_set_size: HWND,
     hwnd_set_corner: HWND,
+    hwnd_set_autostart: HWND,
     hwnd_lbl_theme: HWND,
     hwnd_lbl_backdrop: HWND,
     hwnd_lbl_font: HWND,
     hwnd_lbl_size: HWND,
     hwnd_lbl_corner: HWND,
+    hwnd_lbl_autostart: HWND,
     hwnd_set_reset: HWND,
     hwnd_set_status: HWND,
     hwnd_help_title: HWND,
@@ -545,6 +549,12 @@ fn help_text_body() -> &'static str {
      • Ctrl + E         : Switch to Expand tab\r\n\
      • Right-Click/Del  : Delete item or expansion immediately\r\n\
      • Esc / Click away : Close popup without disturbing external clicks\r\n\
+     \r\n\
+     Liquid Glass & Settings:\r\n\
+     • Use Settings dropdowns to switch Theme, Backdrop (Liquid Glass /\r\n\
+       Frosted / Solid), Text Size, Window Size, Corners, and Auto-Start.\r\n\
+     • Setting Auto-Start to 'Start Silently (Fast)' registers HKCU\\Run with\r\n\
+       --background so ProClip starts immediately on login.\r\n\
      \r\n\
      Disable Windows Built-in Win+V:\r\n\
      • Windows Settings -> System -> Clipboard -> Clipboard history -> Off\r\n\
@@ -764,11 +774,13 @@ pub fn run() -> anyhow::Result<()> {
             hwnd_set_font: null_mut(),
             hwnd_set_size: null_mut(),
             hwnd_set_corner: null_mut(),
+            hwnd_set_autostart: null_mut(),
             hwnd_lbl_theme: null_mut(),
             hwnd_lbl_backdrop: null_mut(),
             hwnd_lbl_font: null_mut(),
             hwnd_lbl_size: null_mut(),
             hwnd_lbl_corner: null_mut(),
+            hwnd_lbl_autostart: null_mut(),
             hwnd_set_reset: null_mut(),
             hwnd_set_status: null_mut(),
             hwnd_help_title: null_mut(),
@@ -1024,6 +1036,10 @@ unsafe fn sync_settings_dropdowns(ui: &UiHandles, prefs: UiPrefs) {
         let corner_sel = if prefs.curved { 0 } else { 1 };
         SendMessageW(ui.hwnd_set_corner, CB_SETCURSEL, corner_sel, 0);
     }
+    if !ui.hwnd_set_autostart.is_null() {
+        let auto_sel = if is_windows_autostart_enabled() { 1 } else { 0 };
+        SendMessageW(ui.hwnd_set_autostart, CB_SETCURSEL, auto_sel, 0);
+    }
 }
 
 unsafe fn any_settings_dropdown_open() -> bool {
@@ -1037,6 +1053,7 @@ unsafe fn any_settings_dropdown_open() -> bool {
         ui.hwnd_set_font,
         ui.hwnd_set_size,
         ui.hwnd_set_corner,
+        ui.hwnd_set_autostart,
     ] {
         if !cb.is_null() && SendMessageW(cb, CB_GETDROPPEDSTATE, 0, 0) != 0 {
             return true;
@@ -1053,6 +1070,7 @@ unsafe fn close_open_dropdown() -> bool {
         ui.hwnd_set_font,
         ui.hwnd_set_size,
         ui.hwnd_set_corner,
+        ui.hwnd_set_autostart,
     ] {
         if !cb.is_null() && SendMessageW(cb, CB_GETDROPPEDSTATE, 0, 0) != 0 {
             SendMessageW(cb, CB_SHOWDROPDOWN, 0, 0);
@@ -1078,6 +1096,7 @@ unsafe fn ensure_settings_controls() {
     let font_names: Vec<&str> = FONT_PRESETS.iter().map(|f| f.0).collect();
     let size_names: Vec<&str> = SIZE_PRESETS.iter().map(|s| s.0).collect();
     let corner_names = ["Curved (Rounded)", "Square (Sharp)"];
+    let autostart_names = ["Manual Launch", "Start Silently (Fast)"];
 
     let mk_lbl = |text: &str, id: usize| {
         create_window_simple(0, "STATIC", text, WS_CHILD, 0, 0, 10, 10, hwnd, id, instance)
@@ -1088,6 +1107,7 @@ unsafe fn ensure_settings_controls() {
     let hwnd_lbl_font = mk_lbl("Text Size", ID_SET_LBL_FONT);
     let hwnd_lbl_size = mk_lbl("Window Size", ID_SET_LBL_SIZE);
     let hwnd_lbl_corner = mk_lbl("Corners", ID_SET_LBL_CORNER);
+    let hwnd_lbl_autostart = mk_lbl("Auto-Start", ID_SET_LBL_AUTOSTART);
 
     let hwnd_set_theme = create_settings_combo(hwnd, ID_SET_THEME_CB, instance, &theme_names, prefs.theme_idx, dark);
     let hwnd_set_backdrop = create_settings_combo(hwnd, ID_SET_BACKDROP_CB, instance, &backdrop_names, prefs.backdrop_idx, dark);
@@ -1099,6 +1119,14 @@ unsafe fn ensure_settings_controls() {
         instance,
         &corner_names,
         if prefs.curved { 0 } else { 1 },
+        dark,
+    );
+    let hwnd_set_autostart = create_settings_combo(
+        hwnd,
+        ID_SET_AUTOSTART_CB,
+        instance,
+        &autostart_names,
+        if is_windows_autostart_enabled() { 1 } else { 0 },
         dark,
     );
 
@@ -1127,11 +1155,13 @@ unsafe fn ensure_settings_controls() {
     ui.hwnd_set_font = hwnd_set_font;
     ui.hwnd_set_size = hwnd_set_size;
     ui.hwnd_set_corner = hwnd_set_corner;
+    ui.hwnd_set_autostart = hwnd_set_autostart;
     ui.hwnd_lbl_theme = hwnd_lbl_theme;
     ui.hwnd_lbl_backdrop = hwnd_lbl_backdrop;
     ui.hwnd_lbl_font = hwnd_lbl_font;
     ui.hwnd_lbl_size = hwnd_lbl_size;
     ui.hwnd_lbl_corner = hwnd_lbl_corner;
+    ui.hwnd_lbl_autostart = hwnd_lbl_autostart;
     ui.hwnd_set_reset = hwnd_set_reset;
     ui.hwnd_set_status = hwnd_set_status;
     ui.hwnd_help_title = hwnd_help_title;
@@ -1368,6 +1398,7 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         (ui.hwnd_lbl_font, ui.hwnd_set_font),
         (ui.hwnd_lbl_size, ui.hwnd_set_size),
         (ui.hwnd_lbl_corner, ui.hwnd_set_corner),
+        (ui.hwnd_lbl_autostart, ui.hwnd_set_autostart),
     ]
     .iter()
     .enumerate()
@@ -1410,6 +1441,7 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_set_font,
         ui.hwnd_set_size,
         ui.hwnd_set_corner,
+        ui.hwnd_set_autostart,
     ] {
         if !ctrl.is_null() {
             SendMessageW(ctrl, WM_SETFONT, ui.font_ui as WPARAM, 1);
@@ -1423,6 +1455,7 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_lbl_font,
         ui.hwnd_lbl_size,
         ui.hwnd_lbl_corner,
+        ui.hwnd_lbl_autostart,
     ] {
         if !ctrl.is_null() {
             SendMessageW(ctrl, WM_SETFONT, ui.font_bold as WPARAM, 1);
@@ -1452,6 +1485,7 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_set_font,
         ui.hwnd_set_size,
         ui.hwnd_set_corner,
+        ui.hwnd_set_autostart,
         ui.hwnd_set_reset,
     ] {
         if !ctrl.is_null() {
@@ -1634,6 +1668,7 @@ unsafe fn wnd_proc_inner(
                 (ID_SET_FONT_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_FONT_CB),
                 (ID_SET_SIZE_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_SIZE_CB),
                 (ID_SET_CORNER_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_CORNER_CB),
+                (ID_SET_AUTOSTART_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_AUTOSTART_CB),
                 (ID_SET_RESET_BTN, BN_CLICKED) => reset_settings(),
                 _ => {}
             }
@@ -1659,6 +1694,7 @@ unsafe fn wnd_proc_inner(
                 || ctrl == ui.hwnd_lbl_font
                 || ctrl == ui.hwnd_lbl_size
                 || ctrl == ui.hwnd_lbl_corner
+                || ctrl == ui.hwnd_lbl_autostart
                 || ctrl == ui.hwnd_set_reset
             {
                 SetBkColor(hdc, pal.panel);
@@ -1707,6 +1743,7 @@ unsafe fn on_settings_combo_changed(ctrl_id: usize) {
         ID_SET_FONT_CB => ui.hwnd_set_font,
         ID_SET_SIZE_CB => ui.hwnd_set_size,
         ID_SET_CORNER_CB => ui.hwnd_set_corner,
+        ID_SET_AUTOSTART_CB => ui.hwnd_set_autostart,
         _ => return,
     };
     if cb.is_null() {
@@ -1717,6 +1754,19 @@ unsafe fn on_settings_combo_changed(ctrl_id: usize) {
         return;
     }
     let sel = sel as usize;
+    if ctrl_id == ID_SET_AUTOSTART_CB {
+        let enable = sel == 1;
+        let ok = set_windows_autostart(enable);
+        if !ui.hwnd_set_status.is_null() {
+            let msg = match (ok, enable) {
+                (true, true) => "Auto-start enabled (HKCU Run, --background)",
+                (true, false) => "Auto-start disabled",
+                (false, _) => "Could not update Windows Run registry key",
+            };
+            SetWindowTextW(ui.hwnd_set_status, to_wide(msg).as_ptr());
+        }
+        return;
+    }
     let mut prefs = PREFS.get();
     match ctrl_id {
         ID_SET_THEME_CB => prefs.theme_idx = sel % palettes().len(),
@@ -2680,11 +2730,13 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
     show_if(ui.hwnd_set_font, show_set);
     show_if(ui.hwnd_set_size, show_set);
     show_if(ui.hwnd_set_corner, show_set);
+    show_if(ui.hwnd_set_autostart, show_set);
     show_if(ui.hwnd_lbl_theme, show_set);
     show_if(ui.hwnd_lbl_backdrop, show_set);
     show_if(ui.hwnd_lbl_font, show_set);
     show_if(ui.hwnd_lbl_size, show_set);
     show_if(ui.hwnd_lbl_corner, show_set);
+    show_if(ui.hwnd_lbl_autostart, show_set);
     show_if(ui.hwnd_set_reset, show_set);
     show_if(ui.hwnd_set_status, show_set);
     show_if(ui.hwnd_help_title, show_set);
