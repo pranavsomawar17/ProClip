@@ -3,6 +3,7 @@
 use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
 
 pub type HWND = *mut c_void;
 pub type HINSTANCE = *mut c_void;
@@ -40,7 +41,15 @@ pub const WS_TABSTOP: DWORD = 0x0001_0000;
 pub const WS_CLIPCHILDREN: DWORD = 0x0200_0000;
 
 pub const WS_EX_TOPMOST: DWORD = 0x0000_0008;
+pub const WS_EX_TRANSPARENT: DWORD = 0x0000_0020;
 pub const WS_EX_TOOLWINDOW: DWORD = 0x0000_0080;
+pub const WS_EX_LAYERED: DWORD = 0x0008_0000;
+pub const WS_EX_NOACTIVATE: DWORD = 0x0800_0000;
+
+pub const LWA_ALPHA: DWORD = 0x0000_0002;
+pub const GRADIENT_FILL_RECT_V: DWORD = 0x0000_0001;
+pub const AC_SRC_OVER: u8 = 0x00;
+pub const AC_SRC_ALPHA: u8 = 0x01;
 
 pub const ES_LEFT: DWORD = 0x0000;
 pub const ES_MULTILINE: DWORD = 0x0004;
@@ -311,6 +320,56 @@ pub struct BITMAPINFO {
 }
 
 #[repr(C)]
+pub struct MARGINS {
+    pub cxLeftWidth: i32,
+    pub cxRightWidth: i32,
+    pub cyTopHeight: i32,
+    pub cyBottomHeight: i32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct TRIVERTEX {
+    pub x: LONG,
+    pub y: LONG,
+    pub Red: u16,
+    pub Green: u16,
+    pub Blue: u16,
+    pub Alpha: u16,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GRADIENT_RECT {
+    pub UpperLeft: DWORD,
+    pub LowerRight: DWORD,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct BLENDFUNCTION {
+    pub BlendOp: u8,
+    pub BlendFlags: u8,
+    pub SourceConstantAlpha: u8,
+    pub AlphaFormat: u8,
+}
+
+#[repr(C)]
+struct ACCENT_POLICY {
+    AccentState: i32,
+    AccentFlags: DWORD,
+    GradientColor: DWORD,
+    AnimationId: DWORD,
+}
+
+#[repr(C)]
+struct WINDOWCOMPOSITIONATTRIBDATA {
+    Attrib: DWORD,
+    pvData: *mut c_void,
+    cbData: usize,
+}
+
+#[repr(C)]
 struct DROPFILES {
     pFiles: DWORD,
     pt: POINT,
@@ -422,6 +481,37 @@ extern "system" {
     pub fn KillTimer(hWnd: HWND, uIDEvent: usize) -> BOOL;
     pub fn MonitorFromPoint(pt: POINT, dwFlags: DWORD) -> HMONITOR;
     pub fn GetMonitorInfoW(hMonitor: HMONITOR, lpmi: *mut MONITORINFO) -> BOOL;
+    pub fn SetLayeredWindowAttributes(
+        hwnd: HWND,
+        crKey: DWORD,
+        bAlpha: u8,
+        dwFlags: DWORD,
+    ) -> BOOL;
+}
+
+#[link(name = "msimg32")]
+extern "system" {
+    pub fn GradientFill(
+        hdc: HDC,
+        pVertex: *const TRIVERTEX,
+        nVertex: DWORD,
+        pMesh: *const c_void,
+        nMesh: DWORD,
+        ulMode: DWORD,
+    ) -> BOOL;
+    pub fn AlphaBlend(
+        hdcDest: HDC,
+        xoriginDest: i32,
+        yoriginDest: i32,
+        wDest: i32,
+        hDest: i32,
+        hdcSrc: HDC,
+        xoriginSrc: i32,
+        yoriginSrc: i32,
+        wSrc: i32,
+        hSrc: i32,
+        ftn: BLENDFUNCTION,
+    ) -> BOOL;
 }
 
 #[link(name = "kernel32")]
@@ -475,6 +565,16 @@ extern "system" {
     pub fn GetDeviceCaps(hdc: HDC, index: i32) -> i32;
     pub fn SetStretchBltMode(hdc: HDC, mode: i32) -> i32;
     pub fn SetBrushOrgEx(hdc: HDC, x: i32, y: i32, lppt: *mut POINT) -> BOOL;
+    pub fn CreateCompatibleDC(hdc: HDC) -> HDC;
+    pub fn DeleteDC(hdc: HDC) -> BOOL;
+    pub fn CreateDIBSection(
+        hdc: HDC,
+        pbmi: *const BITMAPINFO,
+        usage: UINT,
+        ppvBits: *mut *mut c_void,
+        hSection: HANDLE,
+        offset: DWORD,
+    ) -> HANDLE;
     pub fn StretchDIBits(
         hdc: HDC,
         xDest: i32,
@@ -547,33 +647,86 @@ pub fn scale_px(base: i32, dpi: i32) -> i32 {
     ((base * dpi) + 48) / 96
 }
 
-/// Applies Windows 11 rounded corners + dark mode + accent border via DwmSetWindowAttribute,
-/// returning `true` if native DWM rounded corners succeeded.
-pub fn apply_dwm_rounded_dark(hwnd: HWND, border_color: DWORD) -> bool {
-    unsafe {
+type FnDwmSetAttr = unsafe extern "system" fn(HWND, DWORD, *const c_void, DWORD) -> HRESULT;
+type FnSetTheme = unsafe extern "system" fn(HWND, *const u16, *const u16) -> HRESULT;
+type FnSetWinCompAttr = unsafe extern "system" fn(HWND, *mut WINDOWCOMPOSITIONATTRIBDATA) -> BOOL;
+
+static DWM_SET_ATTR: OnceLock<Option<FnDwmSetAttr>> = OnceLock::new();
+static UX_SET_THEME: OnceLock<Option<FnSetTheme>> = OnceLock::new();
+static SET_WIN_COMP_ATTR: OnceLock<Option<FnSetWinCompAttr>> = OnceLock::new();
+
+unsafe fn dwm_set_attr_fn() -> Option<FnDwmSetAttr> {
+    *DWM_SET_ATTR.get_or_init(|| {
         let dwm_name = to_wide("dwmapi.dll");
         let h_dwm = LoadLibraryW(dwm_name.as_ptr());
         if h_dwm.is_null() {
-            return false;
+            return None;
         }
         let proc = GetProcAddress(h_dwm, b"DwmSetWindowAttribute\0".as_ptr() as *const i8);
         if proc.is_null() {
-            return false;
+            return None;
         }
-        type FnDwmSetAttr =
-            unsafe extern "system" fn(HWND, DWORD, *const c_void, DWORD) -> HRESULT;
-        let dwm_set: FnDwmSetAttr = std::mem::transmute(proc);
+        Some(std::mem::transmute::<*mut c_void, FnDwmSetAttr>(proc))
+    })
+}
+
+unsafe fn ux_set_theme_fn() -> Option<FnSetTheme> {
+    *UX_SET_THEME.get_or_init(|| {
+        let ux_name = to_wide("uxtheme.dll");
+        let h_ux = LoadLibraryW(ux_name.as_ptr());
+        if h_ux.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(h_ux, b"SetWindowTheme\0".as_ptr() as *const i8);
+        if proc.is_null() {
+            return None;
+        }
+        Some(std::mem::transmute::<*mut c_void, FnSetTheme>(proc))
+    })
+}
+
+unsafe fn set_win_comp_attr_fn() -> Option<FnSetWinCompAttr> {
+    *SET_WIN_COMP_ATTR.get_or_init(|| {
+        let u32_name = to_wide("user32.dll");
+        let h_u32 = GetModuleHandleW(u32_name.as_ptr());
+        if h_u32.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(h_u32, b"SetWindowCompositionAttribute\0".as_ptr() as *const i8);
+        if proc.is_null() {
+            return None;
+        }
+        Some(std::mem::transmute::<*mut c_void, FnSetWinCompAttr>(proc))
+    })
+}
+
+/// Applies Windows 11 rounded/square corners, dark mode, and accent border via cached DWM calls.
+pub fn apply_dwm_rounded_dark(hwnd: HWND, border_color: DWORD) -> bool {
+    apply_dwm_window_style(hwnd, border_color, true, true)
+}
+
+/// Configures cached DWM attributes (`DWMWCP_ROUND` / `DWMWCP_DONOTROUND`, dark mode, border color).
+pub fn apply_dwm_window_style(
+    hwnd: HWND,
+    border_color: DWORD,
+    curved: bool,
+    dark_mode: bool,
+) -> bool {
+    unsafe {
+        let Some(dwm_set) = dwm_set_attr_fn() else {
+            return false;
+        };
 
         // DWMWA_TRANSITIONS_FORCEDISABLED = 3 (snappy 0ms show/hide)
         let disable_anim: BOOL = 1;
         let _ = dwm_set(hwnd, 3, &disable_anim as *const BOOL as *const c_void, 4);
 
         // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-        let dark: BOOL = 1;
+        let dark: BOOL = if dark_mode { 1 } else { 0 };
         let _ = dwm_set(hwnd, 20, &dark as *const BOOL as *const c_void, 4);
 
-        // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2
-        let corner: DWORD = 2;
+        // DWMWA_WINDOW_CORNER_PREFERENCE = 33 (2 = ROUND, 1 = DONOTROUND)
+        let corner: DWORD = if curved { 2 } else { 1 };
         let hr = dwm_set(hwnd, 33, &corner as *const DWORD as *const c_void, 4);
         if hr == 0 {
             // DWMWA_BORDER_COLOR = 34
@@ -583,22 +736,53 @@ pub fn apply_dwm_rounded_dark(hwnd: HWND, border_color: DWORD) -> bool {
     }
 }
 
+/// Enables/disables OS Acrylic blur-behind via `SetWindowCompositionAttribute` on Windows 10/11.
+pub fn apply_acrylic_composition(hwnd: HWND, enable: bool, abgr_tint: DWORD) -> bool {
+    unsafe {
+        let Some(set_attr) = set_win_comp_attr_fn() else {
+            return false;
+        };
+        let mut policy = ACCENT_POLICY {
+            // 4 = ACCENT_ENABLE_ACRYLICBLURBEHIND, 0 = ACCENT_DISABLED
+            AccentState: if enable { 4 } else { 0 },
+            AccentFlags: if enable { 2 } else { 0 },
+            GradientColor: abgr_tint,
+            AnimationId: 0,
+        };
+        let mut data = WINDOWCOMPOSITIONATTRIBDATA {
+            // WCA_ACCENT_POLICY = 19
+            Attrib: 19,
+            pvData: &mut policy as *mut ACCENT_POLICY as *mut c_void,
+            cbData: std::mem::size_of::<ACCENT_POLICY>(),
+        };
+        set_attr(hwnd, &mut data) != 0
+    }
+}
+
+/// Sets layered window opacity (`255` = opaque, lower values = translucent glass blend).
+pub fn apply_window_opacity(hwnd: HWND, alpha: u8) {
+    unsafe {
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+    }
+}
+
 /// Applies Windows 10/11 dark scrollbar theme (`DarkMode_Explorer`) to child controls.
 pub fn apply_dark_scrollbar(hwnd: HWND) {
     unsafe {
-        let ux_name = to_wide("uxtheme.dll");
-        let h_ux = LoadLibraryW(ux_name.as_ptr());
-        if h_ux.is_null() {
-            return;
+        if let Some(set_theme) = ux_set_theme_fn() {
+            let subapp = to_wide("DarkMode_Explorer");
+            let _ = set_theme(hwnd, subapp.as_ptr(), null_ptr());
         }
-        let proc = GetProcAddress(h_ux, b"SetWindowTheme\0".as_ptr() as *const i8);
-        if proc.is_null() {
-            return;
+    }
+}
+
+/// Applies Windows 10/11 dark ComboBox chrome (`DarkMode_CFD`) when dark mode is active.
+pub fn apply_dark_combobox_theme(hwnd: HWND, dark_mode: bool) {
+    unsafe {
+        if let Some(set_theme) = ux_set_theme_fn() {
+            let subapp = to_wide(if dark_mode { "DarkMode_CFD" } else { "Explorer" });
+            let _ = set_theme(hwnd, subapp.as_ptr(), null_ptr());
         }
-        type FnSetTheme = unsafe extern "system" fn(HWND, *const u16, *const u16) -> HRESULT;
-        let set_theme: FnSetTheme = std::mem::transmute(proc);
-        let subapp = to_wide("DarkMode_Explorer");
-        let _ = set_theme(hwnd, subapp.as_ptr(), null_ptr());
     }
 }
 
