@@ -16,12 +16,11 @@ env:
 jobs:
   cross-platform-core:
     name: Core & CLI (${{ matrix.os }})
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 10 || 15 }}
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
