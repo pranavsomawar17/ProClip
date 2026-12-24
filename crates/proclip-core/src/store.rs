@@ -39,12 +39,34 @@ impl Store {
     }
 
     fn init_connection(conn: Connection, config: Config) -> Result<Self> {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap_or_default();
+        if !journal_mode.eq_ignore_ascii_case("wal") {
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+        }
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
-        conn.execute_batch(SCHEMA_SQL)?;
+
+        let schema_ready = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .as_deref()
+            == Some("1");
+        if !schema_ready {
+            conn.execute_batch(SCHEMA_SQL)?;
+        }
         Ok(Self { conn, config })
+    }
+
+    /// Flushes and truncates the WAL journal cleanly (called during OS shutdown/restart).
+    pub fn checkpoint(&self) {
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     }
 
     pub fn config(&self) -> &Config {
@@ -995,5 +1017,33 @@ mod tests {
 
         store.remove_expansion(";email").unwrap();
         assert!(store.list_expansions(false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reopen_initialized_store_skips_ddl_and_checkpoints_cleanly() {
+        let db_path = std::env::temp_dir().join(format!(
+            "proclip_test_reopen_{}.db",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&db_path);
+        let _ = fs::remove_file(db_path.with_extension("db-wal"));
+        let _ = fs::remove_file(db_path.with_extension("db-shm"));
+
+        {
+            let s1 = Store::open_path(&db_path, Config::default()).unwrap();
+            s1.insert_text("fast boot check", "text/plain;charset=utf-8", None)
+                .unwrap();
+            s1.checkpoint();
+        }
+
+        let s2 = Store::open_path(&db_path, Config::default()).unwrap();
+        let rows = s2.list(&ListFilter::default()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].preview, "fast boot check");
+
+        drop(s2);
+        let _ = fs::remove_file(&db_path);
+        let _ = fs::remove_file(db_path.with_extension("db-wal"));
+        let _ = fs::remove_file(db_path.with_extension("db-shm"));
     }
 }
