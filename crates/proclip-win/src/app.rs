@@ -56,14 +56,20 @@ const ID_EXP_ADD: usize = 204;
 const ID_EXP_LIST: usize = 205;
 const ID_EXP_STATUS: usize = 206;
 
-const ID_SET_THEME_BTN: usize = 301;
-const ID_SET_FONT_BTN: usize = 302;
-const ID_SET_SIZE_BTN: usize = 303;
-const ID_SET_CORNER_BTN: usize = 304;
-const ID_SET_RESET_BTN: usize = 305;
-const ID_SET_STATUS: usize = 306;
-const ID_HELP_TITLE: usize = 307;
-const ID_HELP_TEXT: usize = 308;
+const ID_SET_THEME_CB: usize = 301;
+const ID_SET_BACKDROP_CB: usize = 302;
+const ID_SET_FONT_CB: usize = 303;
+const ID_SET_SIZE_CB: usize = 304;
+const ID_SET_CORNER_CB: usize = 305;
+const ID_SET_RESET_BTN: usize = 306;
+const ID_SET_STATUS: usize = 307;
+const ID_HELP_TITLE: usize = 308;
+const ID_HELP_TEXT: usize = 309;
+const ID_SET_LBL_THEME: usize = 310;
+const ID_SET_LBL_BACKDROP: usize = 311;
+const ID_SET_LBL_FONT: usize = 312;
+const ID_SET_LBL_SIZE: usize = 313;
+const ID_SET_LBL_CORNER: usize = 314;
 
 const VK_J: i32 = 0x4A;
 const VK_E: i32 = 0x45;
@@ -407,9 +413,15 @@ struct UiHandles {
     hwnd_exp_list: HWND,
     hwnd_exp_status: HWND,
     hwnd_set_theme: HWND,
+    hwnd_set_backdrop: HWND,
     hwnd_set_font: HWND,
     hwnd_set_size: HWND,
     hwnd_set_corner: HWND,
+    hwnd_lbl_theme: HWND,
+    hwnd_lbl_backdrop: HWND,
+    hwnd_lbl_font: HWND,
+    hwnd_lbl_size: HWND,
+    hwnd_lbl_corner: HWND,
     hwnd_set_reset: HWND,
     hwnd_set_status: HWND,
     hwnd_help_title: HWND,
@@ -476,6 +488,7 @@ thread_local! {
     static VIEW: Cell<ViewMode> = const { Cell::new(ViewMode::History) };
     static IS_ACTIVATED: Cell<bool> = const { Cell::new(false) };
     static IN_MODAL: Cell<bool> = const { Cell::new(false) };
+    static DROPDOWN_OPEN: Cell<bool> = const { Cell::new(false) };
     static IGNORE_SEARCH_CHANGE: Cell<bool> = const { Cell::new(false) };
 
     static ORIG_SEARCH_PROC: Cell<Option<WNDPROC>> = const { Cell::new(None) };
@@ -747,9 +760,15 @@ pub fn run() -> anyhow::Result<()> {
             hwnd_exp_list: null_mut(),
             hwnd_exp_status: null_mut(),
             hwnd_set_theme: null_mut(),
+            hwnd_set_backdrop: null_mut(),
             hwnd_set_font: null_mut(),
             hwnd_set_size: null_mut(),
             hwnd_set_corner: null_mut(),
+            hwnd_lbl_theme: null_mut(),
+            hwnd_lbl_backdrop: null_mut(),
+            hwnd_lbl_font: null_mut(),
+            hwnd_lbl_size: null_mut(),
+            hwnd_lbl_corner: null_mut(),
             hwnd_set_reset: null_mut(),
             hwnd_set_status: null_mut(),
             hwnd_help_title: null_mut(),
@@ -812,7 +831,9 @@ pub fn run() -> anyhow::Result<()> {
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_KEYDOWN && msg.wParam as i32 == VK_ESCAPE {
-                hide_popup();
+                if !close_open_dropdown() {
+                    hide_popup();
+                }
                 continue;
             }
             TranslateMessage(&msg);
@@ -954,6 +975,94 @@ unsafe fn ensure_expand_controls() {
     apply_prefs_and_relayout(false);
 }
 
+unsafe fn create_settings_combo(
+    hwnd_parent: HWND,
+    id: usize,
+    instance: HINSTANCE,
+    items: &[&str],
+    selected: usize,
+    dark_mode: bool,
+) -> HWND {
+    let cb = create_window_simple(
+        0,
+        "COMBOBOX",
+        "",
+        WS_CHILD | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
+        0,
+        0,
+        10,
+        180,
+        hwnd_parent,
+        id,
+        instance,
+    );
+    apply_dark_combobox_theme(cb, dark_mode);
+    for &item in items {
+        SendMessageW(cb, CB_ADDSTRING, 0, to_wide(item).as_ptr() as LPARAM);
+    }
+    if !items.is_empty() {
+        let sel = selected.min(items.len() - 1);
+        SendMessageW(cb, CB_SETCURSEL, sel as WPARAM, 0);
+    }
+    cb
+}
+
+unsafe fn sync_settings_dropdowns(ui: &UiHandles, prefs: UiPrefs) {
+    if !ui.hwnd_set_theme.is_null() {
+        SendMessageW(ui.hwnd_set_theme, CB_SETCURSEL, prefs.theme_idx as WPARAM, 0);
+    }
+    if !ui.hwnd_set_backdrop.is_null() {
+        SendMessageW(ui.hwnd_set_backdrop, CB_SETCURSEL, prefs.backdrop_idx as WPARAM, 0);
+    }
+    if !ui.hwnd_set_font.is_null() {
+        SendMessageW(ui.hwnd_set_font, CB_SETCURSEL, prefs.font_idx as WPARAM, 0);
+    }
+    if !ui.hwnd_set_size.is_null() {
+        SendMessageW(ui.hwnd_set_size, CB_SETCURSEL, prefs.size_idx as WPARAM, 0);
+    }
+    if !ui.hwnd_set_corner.is_null() {
+        let corner_sel = if prefs.curved { 0 } else { 1 };
+        SendMessageW(ui.hwnd_set_corner, CB_SETCURSEL, corner_sel, 0);
+    }
+}
+
+unsafe fn any_settings_dropdown_open() -> bool {
+    if DROPDOWN_OPEN.get() {
+        return true;
+    }
+    let Some(ui) = UI.get() else { return false };
+    for &cb in &[
+        ui.hwnd_set_theme,
+        ui.hwnd_set_backdrop,
+        ui.hwnd_set_font,
+        ui.hwnd_set_size,
+        ui.hwnd_set_corner,
+    ] {
+        if !cb.is_null() && SendMessageW(cb, CB_GETDROPPEDSTATE, 0, 0) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+unsafe fn close_open_dropdown() -> bool {
+    let Some(ui) = UI.get() else { return false };
+    for &cb in &[
+        ui.hwnd_set_theme,
+        ui.hwnd_set_backdrop,
+        ui.hwnd_set_font,
+        ui.hwnd_set_size,
+        ui.hwnd_set_corner,
+    ] {
+        if !cb.is_null() && SendMessageW(cb, CB_GETDROPPEDSTATE, 0, 0) != 0 {
+            SendMessageW(cb, CB_SHOWDROPDOWN, 0, 0);
+            DROPDOWN_OPEN.set(false);
+            return true;
+        }
+    }
+    false
+}
+
 unsafe fn ensure_settings_controls() {
     let Some(mut ui) = UI.get() else { return };
     if !ui.hwnd_set_status.is_null() {
@@ -961,29 +1070,44 @@ unsafe fn ensure_settings_controls() {
     }
     let hwnd = ui.hwnd_main;
     let instance = ui.instance;
+    let prefs = PREFS.get();
+    let dark = prefs.palette().is_dark;
 
-    let hwnd_set_theme = create_window_simple(
-        0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
-        0, 0, 10, 10, hwnd, ID_SET_THEME_BTN, instance,
+    let theme_names: Vec<&str> = palettes().iter().map(|p| p.name).collect();
+    let backdrop_names: Vec<&str> = BACKDROP_PRESETS.iter().map(|b| b.0).collect();
+    let font_names: Vec<&str> = FONT_PRESETS.iter().map(|f| f.0).collect();
+    let size_names: Vec<&str> = SIZE_PRESETS.iter().map(|s| s.0).collect();
+    let corner_names = ["Curved (Rounded)", "Square (Sharp)"];
+
+    let mk_lbl = |text: &str, id: usize| {
+        create_window_simple(0, "STATIC", text, WS_CHILD, 0, 0, 10, 10, hwnd, id, instance)
+    };
+
+    let hwnd_lbl_theme = mk_lbl("Theme", ID_SET_LBL_THEME);
+    let hwnd_lbl_backdrop = mk_lbl("Backdrop", ID_SET_LBL_BACKDROP);
+    let hwnd_lbl_font = mk_lbl("Text Size", ID_SET_LBL_FONT);
+    let hwnd_lbl_size = mk_lbl("Window Size", ID_SET_LBL_SIZE);
+    let hwnd_lbl_corner = mk_lbl("Corners", ID_SET_LBL_CORNER);
+
+    let hwnd_set_theme = create_settings_combo(hwnd, ID_SET_THEME_CB, instance, &theme_names, prefs.theme_idx, dark);
+    let hwnd_set_backdrop = create_settings_combo(hwnd, ID_SET_BACKDROP_CB, instance, &backdrop_names, prefs.backdrop_idx, dark);
+    let hwnd_set_font = create_settings_combo(hwnd, ID_SET_FONT_CB, instance, &font_names, prefs.font_idx, dark);
+    let hwnd_set_size = create_settings_combo(hwnd, ID_SET_SIZE_CB, instance, &size_names, prefs.size_idx, dark);
+    let hwnd_set_corner = create_settings_combo(
+        hwnd,
+        ID_SET_CORNER_CB,
+        instance,
+        &corner_names,
+        if prefs.curved { 0 } else { 1 },
+        dark,
     );
-    let hwnd_set_font = create_window_simple(
-        0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
-        0, 0, 10, 10, hwnd, ID_SET_FONT_BTN, instance,
-    );
-    let hwnd_set_size = create_window_simple(
-        0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
-        0, 0, 10, 10, hwnd, ID_SET_SIZE_BTN, instance,
-    );
-    let hwnd_set_corner = create_window_simple(
-        0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
-        0, 0, 10, 10, hwnd, ID_SET_CORNER_BTN, instance,
-    );
+
     let hwnd_set_reset = create_window_simple(
         0, "BUTTON", "Reset Defaults", WS_CHILD | BS_OWNERDRAW,
         0, 0, 10, 10, hwnd, ID_SET_RESET_BTN, instance,
     );
     let hwnd_set_status = create_window_simple(
-        0, "STATIC", "UI Tweaks (saved automatically)", WS_CHILD,
+        0, "STATIC", "Appearance & UI (applies immediately)", WS_CHILD,
         0, 0, 10, 10, hwnd, ID_SET_STATUS, instance,
     );
     let hwnd_help_title = create_window_simple(
@@ -999,9 +1123,15 @@ unsafe fn ensure_settings_controls() {
     apply_dark_scrollbar(hwnd_help_text);
 
     ui.hwnd_set_theme = hwnd_set_theme;
+    ui.hwnd_set_backdrop = hwnd_set_backdrop;
     ui.hwnd_set_font = hwnd_set_font;
     ui.hwnd_set_size = hwnd_set_size;
     ui.hwnd_set_corner = hwnd_set_corner;
+    ui.hwnd_lbl_theme = hwnd_lbl_theme;
+    ui.hwnd_lbl_backdrop = hwnd_lbl_backdrop;
+    ui.hwnd_lbl_font = hwnd_lbl_font;
+    ui.hwnd_lbl_size = hwnd_lbl_size;
+    ui.hwnd_lbl_corner = hwnd_lbl_corner;
     ui.hwnd_set_reset = hwnd_set_reset;
     ui.hwnd_set_status = hwnd_set_status;
     ui.hwnd_help_title = hwnd_help_title;
@@ -1217,20 +1347,41 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
     );
     move_if(ui.hwnd_exp_status, sc(376), sc(25), win_w - sc(394), sc(24));
 
-    // Settings + Help layout
+    // Settings + Help layout (clean label + ComboBox dropdown rows)
     ui.rc_set_left = ui.rc_left;
     ui.rc_set_right = ui.rc_right;
     let sx = ui.rc_set_left.left + sc(16);
     let sw = (ui.rc_set_left.right - ui.rc_set_left.left) - sc(32);
-    let sy0 = ui.rc_set_left.top + sc(14);
-    let sh = sc(40);
-    let gap = sc(12);
-    move_if(ui.hwnd_set_status, sx, sy0, sw, sc(24));
-    move_if(ui.hwnd_set_theme, sx, sy0 + sc(32), sw, sh);
-    move_if(ui.hwnd_set_font, sx, sy0 + sc(32) + (sh + gap), sw, sh);
-    move_if(ui.hwnd_set_size, sx, sy0 + sc(32) + 2 * (sh + gap), sw, sh);
-    move_if(ui.hwnd_set_corner, sx, sy0 + sc(32) + 3 * (sh + gap), sw, sh);
-    move_if(ui.hwnd_set_reset, sx, sy0 + sc(32) + 4 * (sh + gap) + sc(6), sw, sh);
+    let sy0 = ui.rc_set_left.top + sc(12);
+    let lbl_w = sc(102);
+    let cb_x = sx + lbl_w + sc(8);
+    let cb_w = (sw - lbl_w - sc(8)).max(sc(120));
+    let row_step = sc(44);
+    let cb_box_h = sc(32);
+    let cb_drop_h = sc(200);
+    let cb_item_h = sc(30);
+
+    move_if(ui.hwnd_set_status, sx, sy0, sw, sc(22));
+    for (row_idx, (lbl, cb)) in [
+        (ui.hwnd_lbl_theme, ui.hwnd_set_theme),
+        (ui.hwnd_lbl_backdrop, ui.hwnd_set_backdrop),
+        (ui.hwnd_lbl_font, ui.hwnd_set_font),
+        (ui.hwnd_lbl_size, ui.hwnd_set_size),
+        (ui.hwnd_lbl_corner, ui.hwnd_set_corner),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let ry = sy0 + sc(30) + (row_idx as i32) * row_step;
+        move_if(*lbl, sx, ry + sc(6), lbl_w, sc(22));
+        if !cb.is_null() {
+            apply_dark_combobox_theme(*cb, pal.is_dark);
+            MoveWindow(*cb, cb_x, ry, cb_w, cb_drop_h, 1);
+            SendMessageW(*cb, CB_SETITEMHEIGHT, (-1isize) as WPARAM, cb_box_h as LPARAM);
+            SendMessageW(*cb, CB_SETITEMHEIGHT, 0, cb_item_h as LPARAM);
+        }
+    }
+    move_if(ui.hwnd_set_reset, sx, sy0 + sc(34) + 6 * row_step, sw, sc(36));
 
     let hx = ui.rc_set_right.left + sc(16);
     let hw = (ui.rc_set_right.right - ui.rc_set_right.left) - sc(32);
@@ -1254,12 +1405,25 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_exp_val,
         ui.hwnd_exp_list,
         ui.hwnd_help_text,
+        ui.hwnd_set_theme,
+        ui.hwnd_set_backdrop,
+        ui.hwnd_set_font,
+        ui.hwnd_set_size,
+        ui.hwnd_set_corner,
     ] {
         if !ctrl.is_null() {
             SendMessageW(ctrl, WM_SETFONT, ui.font_ui as WPARAM, 1);
         }
     }
-    for &ctrl in &[ui.hwnd_exp_pipe, ui.hwnd_help_title] {
+    for &ctrl in &[
+        ui.hwnd_exp_pipe,
+        ui.hwnd_help_title,
+        ui.hwnd_lbl_theme,
+        ui.hwnd_lbl_backdrop,
+        ui.hwnd_lbl_font,
+        ui.hwnd_lbl_size,
+        ui.hwnd_lbl_corner,
+    ] {
         if !ctrl.is_null() {
             SendMessageW(ctrl, WM_SETFONT, ui.font_bold as WPARAM, 1);
         }
@@ -1276,7 +1440,7 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
 
     UI.set(Some(ui));
     InvalidateRect(ui.hwnd_main, null_ptr(), 1);
-    for &btn in &[
+    for &ctrl in &[
         ui.hwnd_btn_history,
         ui.hwnd_btn_pinned,
         ui.hwnd_btn_expand,
@@ -1284,13 +1448,14 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_pin_btn,
         ui.hwnd_exp_add,
         ui.hwnd_set_theme,
+        ui.hwnd_set_backdrop,
         ui.hwnd_set_font,
         ui.hwnd_set_size,
         ui.hwnd_set_corner,
         ui.hwnd_set_reset,
     ] {
-        if !btn.is_null() {
-            InvalidateRect(btn, null_ptr(), 1);
+        if !ctrl.is_null() {
+            InvalidateRect(ctrl, null_ptr(), 1);
         }
     }
 }
@@ -1382,9 +1547,14 @@ unsafe fn wnd_proc_inner(
         WM_ACTIVATE => {
             let act_state = loword(wparam);
             if act_state == WA_INACTIVE {
-                if !IN_MODAL.get() && IS_ACTIVATED.get() && IsWindowVisible(hwnd) != 0 {
+                if !IN_MODAL.get()
+                    && !any_settings_dropdown_open()
+                    && IS_ACTIVATED.get()
+                    && IsWindowVisible(hwnd) != 0
+                {
                     let other = lparam as HWND;
-                    if other != hwnd {
+                    let glass_hwnd = UI.get().map(|u| u.hwnd_glass).unwrap_or(null_mut());
+                    if other != hwnd && other != glass_hwnd {
                         hide_popup();
                     }
                 }
@@ -1422,6 +1592,10 @@ unsafe fn wnd_proc_inner(
                 mis.itemHeight = ui.row_h as UINT;
                 return 1;
             }
+            if mis.CtlType == ODT_COMBOBOX {
+                mis.itemHeight = scale_px(30, ui.dpi) as UINT;
+                return 1;
+            }
             0
         }
         WM_DRAWITEM => {
@@ -1432,6 +1606,14 @@ unsafe fn wnd_proc_inner(
         WM_COMMAND => {
             let id = loword(wparam) as usize;
             let code = hiword(wparam);
+            if code == CBN_DROPDOWN {
+                DROPDOWN_OPEN.set(true);
+                return 0;
+            }
+            if code == CBN_CLOSEUP {
+                DROPDOWN_OPEN.set(false);
+                return 0;
+            }
             match (id, code) {
                 (ID_BTN_HISTORY, BN_CLICKED) => open_view(ViewMode::History, false),
                 (ID_BTN_PINNED, BN_CLICKED) => open_view(ViewMode::Pinned, false),
@@ -1447,10 +1629,11 @@ unsafe fn wnd_proc_inner(
                 (ID_PIN_BTN, BN_CLICKED) => toggle_pin_selected(),
                 (ID_EXP_ADD, BN_CLICKED) => add_expansion_from_inputs(),
                 (ID_EXP_LIST, LBN_DBLCLK) => trigger_selected_expansion_and_hide(),
-                (ID_SET_THEME_BTN, BN_CLICKED) => cycle_setting(0),
-                (ID_SET_FONT_BTN, BN_CLICKED) => cycle_setting(1),
-                (ID_SET_SIZE_BTN, BN_CLICKED) => cycle_setting(2),
-                (ID_SET_CORNER_BTN, BN_CLICKED) => cycle_setting(3),
+                (ID_SET_THEME_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_THEME_CB),
+                (ID_SET_BACKDROP_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_BACKDROP_CB),
+                (ID_SET_FONT_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_FONT_CB),
+                (ID_SET_SIZE_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_SIZE_CB),
+                (ID_SET_CORNER_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_CORNER_CB),
                 (ID_SET_RESET_BTN, BN_CLICKED) => reset_settings(),
                 _ => {}
             }
@@ -1471,10 +1654,11 @@ unsafe fn wnd_proc_inner(
                 || ctrl == ui.hwnd_exp_add
                 || ctrl == ui.hwnd_set_status
                 || ctrl == ui.hwnd_help_title
-                || ctrl == ui.hwnd_set_theme
-                || ctrl == ui.hwnd_set_font
-                || ctrl == ui.hwnd_set_size
-                || ctrl == ui.hwnd_set_corner
+                || ctrl == ui.hwnd_lbl_theme
+                || ctrl == ui.hwnd_lbl_backdrop
+                || ctrl == ui.hwnd_lbl_font
+                || ctrl == ui.hwnd_lbl_size
+                || ctrl == ui.hwnd_lbl_corner
                 || ctrl == ui.hwnd_set_reset
             {
                 SetBkColor(hdc, pal.panel);
@@ -1515,19 +1699,37 @@ unsafe fn wnd_proc_inner(
     }
 }
 
-unsafe fn cycle_setting(kind: u8) {
+unsafe fn on_settings_combo_changed(ctrl_id: usize) {
+    let Some(ui) = UI.get() else { return };
+    let cb = match ctrl_id {
+        ID_SET_THEME_CB => ui.hwnd_set_theme,
+        ID_SET_BACKDROP_CB => ui.hwnd_set_backdrop,
+        ID_SET_FONT_CB => ui.hwnd_set_font,
+        ID_SET_SIZE_CB => ui.hwnd_set_size,
+        ID_SET_CORNER_CB => ui.hwnd_set_corner,
+        _ => return,
+    };
+    if cb.is_null() {
+        return;
+    }
+    let sel = SendMessageW(cb, CB_GETCURSEL, 0, 0) as i32;
+    if sel < 0 {
+        return;
+    }
+    let sel = sel as usize;
     let mut prefs = PREFS.get();
-    match kind {
-        0 => prefs.theme_idx = (prefs.theme_idx + 1) % palettes().len(),
-        1 => prefs.font_idx = (prefs.font_idx + 1) % FONT_PRESETS.len(),
-        2 => prefs.size_idx = (prefs.size_idx + 1) % SIZE_PRESETS.len(),
-        3 => prefs.curved = !prefs.curved,
+    match ctrl_id {
+        ID_SET_THEME_CB => prefs.theme_idx = sel % palettes().len(),
+        ID_SET_BACKDROP_CB => prefs.backdrop_idx = sel % BACKDROP_PRESETS.len(),
+        ID_SET_FONT_CB => prefs.font_idx = sel % FONT_PRESETS.len(),
+        ID_SET_SIZE_CB => prefs.size_idx = sel % SIZE_PRESETS.len(),
+        ID_SET_CORNER_CB => prefs.curved = sel == 0,
         _ => {}
     }
     prefs.save();
     PREFS.set(prefs);
     apply_prefs_and_relayout(true);
-    if let Some(ui) = UI.get() {
+    if !ui.hwnd_set_status.is_null() {
         SetWindowTextW(ui.hwnd_set_status, to_wide("Saved UI preferences!").as_ptr());
     }
 }
@@ -1538,6 +1740,7 @@ unsafe fn reset_settings() {
     PREFS.set(prefs);
     apply_prefs_and_relayout(true);
     if let Some(ui) = UI.get() {
+        sync_settings_dropdowns(&ui, prefs);
         SetWindowTextW(ui.hwnd_set_status, to_wide("Reset UI to defaults").as_ptr());
     }
 }
@@ -1640,6 +1843,77 @@ unsafe fn draw_owner_item(dis: &DRAWITEMSTRUCT) {
         draw_owner_button(dis, &ui);
     } else if dis.CtlType == ODT_LISTBOX {
         draw_owner_list_row(dis, &ui);
+    } else if dis.CtlType == ODT_COMBOBOX {
+        draw_owner_combo(dis, &ui);
+    }
+}
+
+unsafe fn draw_owner_combo(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
+    let hdc = dis.hDC;
+    let pal = ui.palette;
+    let prefs = PREFS.get();
+    let is_face = (dis.itemState & ODS_COMBOBOXEDIT) != 0;
+    let selected = (dis.itemState & ODS_SELECTED) != 0;
+
+    if is_face {
+        FillRect(hdc, &dis.rcItem, ui.brush_panel);
+        let r = if prefs.curved { scale_px(10, ui.dpi) } else { 2 };
+        draw_glass_surface(
+            hdc,
+            &dis.rcItem,
+            r,
+            ui.brush_input,
+            ui.pen_border,
+            pal.btn_top,
+            pal.input,
+            ui.brush_sheen,
+        );
+        crate::glass::draw_dropdown_chevron(hdc, &dis.rcItem, ui.dpi, ui.brush_text);
+        if dis.itemID != u32::MAX {
+            let text = combo_get_text(dis.hwndItem, dis.itemID as i32);
+            let mut rc = RECT {
+                left: dis.rcItem.left + scale_px(10, ui.dpi),
+                top: dis.rcItem.top,
+                right: dis.rcItem.right - scale_px(26, ui.dpi),
+                bottom: dis.rcItem.bottom,
+            };
+            let old_font = SelectObject(hdc, ui.font_ui);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, pal.text);
+            let w = to_wide(&text);
+            DrawTextW(
+                hdc,
+                w.as_ptr(),
+                -1,
+                &mut rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            SelectObject(hdc, old_font);
+        }
+        return;
+    }
+
+    FillRect(hdc, &dis.rcItem, if selected { ui.brush_accent } else { ui.brush_panel });
+    if dis.itemID != u32::MAX {
+        let text = combo_get_text(dis.hwndItem, dis.itemID as i32);
+        let mut rc = RECT {
+            left: dis.rcItem.left + scale_px(10, ui.dpi),
+            top: dis.rcItem.top,
+            right: dis.rcItem.right - scale_px(8, ui.dpi),
+            bottom: dis.rcItem.bottom,
+        };
+        let old_font = SelectObject(hdc, if selected { ui.font_bold } else { ui.font_ui });
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, if selected { pal.dark_fg } else { pal.text });
+        let w = to_wide(&text);
+        DrawTextW(
+            hdc,
+            w.as_ptr(),
+            -1,
+            &mut rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+        SelectObject(hdc, old_font);
     }
 }
 
@@ -1650,7 +1924,6 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
     let prefs = PREFS.get();
     let pal = ui.palette;
 
-    let dyn_label: String;
     let (label, is_active, outer_brush): (&str, bool, HBRUSH) = match id {
         ID_BTN_HISTORY => ("History", mode == ViewMode::History, ui.brush_bg),
         ID_BTN_PINNED => ("Pinned", mode == ViewMode::Pinned, ui.brush_bg),
@@ -1662,22 +1935,6 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
                 .with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| st.current_is_pinned)))
                 .unwrap_or(false);
             (if pinned { "Pinned" } else { "Pin" }, pinned, ui.brush_panel)
-        }
-        ID_SET_THEME_BTN => {
-            dyn_label = format!("Theme: {}", prefs.palette().name);
-            (&dyn_label, false, ui.brush_panel)
-        }
-        ID_SET_FONT_BTN => {
-            dyn_label = format!("Text: {}", prefs.font_spec().0);
-            (&dyn_label, false, ui.brush_panel)
-        }
-        ID_SET_SIZE_BTN => {
-            dyn_label = format!("Size: {}", prefs.size_spec().0);
-            (&dyn_label, false, ui.brush_panel)
-        }
-        ID_SET_CORNER_BTN => {
-            dyn_label = format!("Corners: {}", if prefs.curved { "Curved" } else { "Square" });
-            (&dyn_label, false, ui.brush_panel)
         }
         ID_SET_RESET_BTN => ("Reset Defaults", true, ui.brush_panel),
         _ => ("", false, ui.brush_bg),
@@ -2419,9 +2676,15 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
     show_if(ui.hwnd_exp_status, show_exp);
 
     show_if(ui.hwnd_set_theme, show_set);
+    show_if(ui.hwnd_set_backdrop, show_set);
     show_if(ui.hwnd_set_font, show_set);
     show_if(ui.hwnd_set_size, show_set);
     show_if(ui.hwnd_set_corner, show_set);
+    show_if(ui.hwnd_lbl_theme, show_set);
+    show_if(ui.hwnd_lbl_backdrop, show_set);
+    show_if(ui.hwnd_lbl_font, show_set);
+    show_if(ui.hwnd_lbl_size, show_set);
+    show_if(ui.hwnd_lbl_corner, show_set);
     show_if(ui.hwnd_set_reset, show_set);
     show_if(ui.hwnd_set_status, show_set);
     show_if(ui.hwnd_help_title, show_set);
@@ -2490,7 +2753,7 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
         ViewMode::Settings => {
             SetWindowTextW(
                 ui.hwnd_footer,
-                to_wide("Click options to customize ProClip UI  •  Changes save automatically  •  Esc: Close").as_ptr(),
+                to_wide("Select options from dropdowns  •  Changes apply & save immediately  •  Esc: Close").as_ptr(),
             );
         }
     }
