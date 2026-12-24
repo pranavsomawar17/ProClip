@@ -354,8 +354,20 @@ struct UiHandles {
     fmt_gif: UINT,
 }
 
-struct AppState {
+enum PreparedCapture {
+    Text(String),
+    Blob { mime: String, bytes: Vec<u8> },
+}
+
+struct StoreReadyPayload {
     store: Store,
+    rows: Vec<ListRow>,
+    expansions: Vec<Expansion>,
+}
+
+struct AppState {
+    store: Option<Store>,
+    pending_captures: Vec<PreparedCapture>,
     rows: Vec<ListRow>,
     expansions: Vec<Expansion>,
     current_is_pinned: bool,
@@ -389,6 +401,7 @@ thread_local! {
 }
 
 static PREVIEW_RESULT: Mutex<Option<(usize, Vec<DecodedFrame>)>> = Mutex::new(None);
+static STORE_READY_RESULT: Mutex<Option<Result<StoreReadyPayload, String>>> = Mutex::new(None);
 
 // ── diagnostics & panic helpers ─────────────────────────────────────────────
 fn log_msg(msg: &str) {
@@ -449,14 +462,6 @@ pub fn run() -> anyhow::Result<()> {
     enable_dpi_awareness();
     log_msg("ProClip starting up");
 
-    let prefs = UiPrefs::load();
-    PREFS.set(prefs);
-
-    let config = Config::load()?;
-    log_msg("Config loaded");
-    let store = Store::open(config)?;
-    log_msg("Store opened");
-
     unsafe {
         let instance = GetModuleHandleW(null_ptr());
         if instance.is_null() {
@@ -468,9 +473,11 @@ pub fn run() -> anyhow::Result<()> {
         let existing = FindWindowW(class_name.as_ptr(), null_ptr());
         if !existing.is_null() {
             PostMessageW(existing, WM_APP_SHOW, 0, 0);
-            log_msg("Another instance found — signalled it to show, exiting");
             return Ok(());
         }
+
+        let prefs = UiPrefs::load();
+        PREFS.set(prefs);
 
         let dpi = get_system_dpi();
         let sc = |v: i32| scale_px(v, dpi);
@@ -530,7 +537,31 @@ pub fn run() -> anyhow::Result<()> {
             log_msg("FATAL: CreateWindowExW (main) returned null");
             anyhow::bail!("CreateWindowExW for main window failed");
         }
-        log_msg("Main window created");
+
+        // Register hotkeys and clipboard listener immediately so Win+J and Ctrl+C work right away
+        // while SQLite opens in the background thread.
+        if AddClipboardFormatListener(hwnd) == 0 {
+            log_msg("WARNING: AddClipboardFormatListener failed");
+        }
+
+        let hk1 = RegisterHotKey(hwnd, HOTKEY_HISTORY, MOD_WIN | MOD_NOREPEAT, VK_J as UINT);
+        let hk2 = RegisterHotKey(
+            hwnd,
+            HOTKEY_PINNED,
+            MOD_WIN | MOD_ALT | MOD_NOREPEAT,
+            VK_J as UINT,
+        );
+        if hk1 == 0 || hk2 == 0 {
+            log_msg("WARNING: hotkey registration failed");
+            IN_MODAL.set(true);
+            let msg = to_wide(
+                "Could not register Win+J or Win+Alt+J hotkey.\n\
+                 Another app may be using this combination.",
+            );
+            let title = to_wide("ProClip Hotkey Warning");
+            MessageBoxW(hwnd, msg.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING);
+            IN_MODAL.set(false);
+        }
 
         let hwnd_btn_history = create_window_simple(
             0, "BUTTON", "History", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
@@ -741,7 +772,8 @@ pub fn run() -> anyhow::Result<()> {
 
         STATE.with(|s| {
             *s.borrow_mut() = Some(AppState {
-                store,
+                store: None,
+                pending_captures: Vec::new(),
                 rows: Vec::new(),
                 expansions: Vec::new(),
                 current_is_pinned: false,
@@ -757,38 +789,12 @@ pub fn run() -> anyhow::Result<()> {
                 prev_foreground: None,
             });
         });
-        log_msg("AppState initialised");
 
-        if AddClipboardFormatListener(hwnd) == 0 {
-            log_msg("WARNING: AddClipboardFormatListener failed");
-        }
-
-        let hk1 = RegisterHotKey(hwnd, HOTKEY_HISTORY, MOD_WIN | MOD_NOREPEAT, VK_J as UINT);
-        let hk2 = RegisterHotKey(
-            hwnd,
-            HOTKEY_PINNED,
-            MOD_WIN | MOD_ALT | MOD_NOREPEAT,
-            VK_J as UINT,
-        );
-        if hk1 == 0 || hk2 == 0 {
-            log_msg("WARNING: hotkey registration failed");
-            IN_MODAL.set(true);
-            let msg = to_wide(
-                "Could not register Win+J or Win+Alt+J hotkey.\n\
-                 Another app may be using this combination.",
-            );
-            let title = to_wide("ProClip Hotkey Warning");
-            MessageBoxW(hwnd, msg.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING);
-            IN_MODAL.set(false);
-        }
-        log_msg("Hotkeys registered");
+        spawn_store_init(hwnd);
 
         let start_hidden = std::env::args().any(|a| a == "--background" || a == "--hidden");
-        if start_hidden {
-            log_msg("Started in background mode (--background) — entering message loop");
-        } else {
+        if !start_hidden {
             open_view(ViewMode::History, true);
-            log_msg("Initial popup shown — entering message loop");
         }
 
         let mut msg: MSG = std::mem::zeroed();
@@ -801,6 +807,7 @@ pub fn run() -> anyhow::Result<()> {
             DispatchMessageW(&msg);
         }
 
+        checkpoint_store();
         RemoveClipboardFormatListener(hwnd);
         UnregisterHotKey(hwnd, HOTKEY_HISTORY);
         UnregisterHotKey(hwnd, HOTKEY_PINNED);
@@ -808,6 +815,52 @@ pub fn run() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+unsafe fn spawn_store_init(hwnd: HWND) {
+    let hwnd_addr = hwnd as usize;
+    std::thread::spawn(move || {
+        let res = (|| -> anyhow::Result<StoreReadyPayload> {
+            let config = Config::load()?;
+            let store = Store::open(config)?;
+            let filter = ListFilter {
+                pinned: None,
+                kind: None,
+                limit: 50,
+                offset: 0,
+            };
+            let rows = store
+                .list(&filter)
+                .unwrap_or_default()
+                .into_iter()
+                .map(ListRow::Entry)
+                .collect();
+            let expansions = store.list_expansions(false).unwrap_or_default();
+            Ok(StoreReadyPayload {
+                store,
+                rows,
+                expansions,
+            })
+        })()
+        .map_err(|e| e.to_string());
+
+        if let Ok(mut slot) = STORE_READY_RESULT.lock() {
+            *slot = Some(res);
+        }
+        PostMessageW(hwnd_addr as HWND, WM_APP_STORE_READY, 0, 0);
+    });
+}
+
+fn checkpoint_store() {
+    let _ = STATE.with(|s| {
+        if let Ok(guard) = s.try_borrow() {
+            if let Some(ref st) = *guard {
+                if let Some(ref store) = st.store {
+                    store.checkpoint();
+                }
+            }
+        }
+    });
 }
 
 /// Applies current `PREFS` (theme, fonts, window size, curved/square corners) and re-positions all controls.
@@ -1142,6 +1195,21 @@ unsafe fn wnd_proc_inner(
         }
         WM_APP_PREVIEW_READY => {
             on_preview_ready(hwnd, wparam);
+            0
+        }
+        WM_APP_STORE_READY => {
+            on_store_ready(hwnd);
+            0
+        }
+        WM_QUERYENDSESSION => 1,
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                checkpoint_store();
+                RemoveClipboardFormatListener(hwnd);
+                UnregisterHotKey(hwnd, HOTKEY_HISTORY);
+                UnregisterHotKey(hwnd, HOTKEY_PINNED);
+                PostQuitMessage(0);
+            }
             0
         }
         WM_ACTIVATE => {
@@ -1910,22 +1978,121 @@ unsafe fn handle_shared_key(vk: i32) -> bool {
 // ═══════════════════════════════════════════════════════════════════════════
 // Clipboard Ingest (Text, PNG, Animated GIF, CF_DIB/CF_DIBV5, Single Image Drop)
 // ═══════════════════════════════════════════════════════════════════════════
+fn ingest_prepared_into_store(
+    store: &Store,
+    prepared: PreparedCapture,
+    recent_hashes: &[(String, Instant)],
+) -> bool {
+    match prepared {
+        PreparedCapture::Text(text) => {
+            let mime = "text/plain;charset=utf-8";
+            let hash = compute_hash(mime, text.as_bytes());
+            if recent_hashes.iter().any(|(h, _)| h == &hash) {
+                return false;
+            }
+            if store.config().ignore_sensitive && sensitive::looks_sensitive_text(&text) {
+                return false;
+            }
+            !text.trim().is_empty() && store.insert_text(&text, mime, None).is_ok()
+        }
+        PreparedCapture::Blob { mime, bytes } => {
+            let hash = compute_hash(&mime, &bytes);
+            if recent_hashes.iter().any(|(h, _)| h == &hash) {
+                return false;
+            }
+            store.insert_blob(&bytes, &mime, None).is_ok()
+        }
+    }
+}
+
+unsafe fn on_store_ready(_hwnd: HWND) {
+    let res = STORE_READY_RESULT.lock().ok().and_then(|mut g| g.take());
+    let Some(res) = res else { return };
+    let payload = match res {
+        Ok(p) => p,
+        Err(err) => {
+            log_msg(&format!("FATAL: background Store open failed: {err}"));
+            return;
+        }
+    };
+
+    let Some(ui) = UI.get() else { return };
+    let mut prewarm_lines: Option<Vec<Vec<u16>>> = None;
+
+    let visible = IsWindowVisible(ui.hwnd_main) != 0;
+    STATE.with(|s| {
+        let Ok(mut guard) = s.try_borrow_mut() else { return };
+        let Some(ref mut st) = *guard else { return };
+        let store = payload.store;
+        let pending = std::mem::take(&mut st.pending_captures);
+        let mut replayed = false;
+        for cap in pending {
+            replayed |= ingest_prepared_into_store(&store, cap, &st.last_restored_hashes);
+        }
+
+        if replayed {
+            st.dirty_history = true;
+            st.dirty_pinned = true;
+            st.dirty_expand = true;
+        } else {
+            let lines: Vec<Vec<u16>> = payload.rows.iter().map(|r| to_wide(&r.display_text())).collect();
+            st.rows = payload.rows;
+            st.expansions = payload.expansions;
+            st.loaded_mode = Some(ViewMode::History);
+            st.dirty_history = false;
+            st.dirty_pinned = true;
+            st.dirty_expand = false;
+            prewarm_lines = Some(lines);
+        }
+        st.store = Some(store);
+    });
+
+    log_msg("ProClip ready");
+
+    if let Some(lines) = prewarm_lines {
+        if !visible || VIEW.get() == ViewMode::History {
+            populate_main_listbox(&ui, &lines, 0);
+            if visible && VIEW.get() == ViewMode::History {
+                update_preview();
+            }
+            return;
+        }
+    }
+
+    if visible {
+        match VIEW.get() {
+            ViewMode::History | ViewMode::Pinned => refresh_list(0),
+            ViewMode::Expand => refresh_expand_list(0),
+            ViewMode::Settings => {}
+        }
+    }
+}
+
+unsafe fn populate_main_listbox(ui: &UiHandles, lines: &[Vec<u16>], preserve_idx: i32) {
+    SendMessageW(ui.hwnd_list, WM_SETREDRAW, 0, 0);
+    SendMessageW(ui.hwnd_list, LB_RESETCONTENT, 0, 0);
+    for line in lines {
+        SendMessageW(ui.hwnd_list, LB_ADDSTRING, 0, line.as_ptr() as LPARAM);
+    }
+    if !lines.is_empty() {
+        let target = preserve_idx.clamp(0, (lines.len() as i32) - 1);
+        SendMessageW(ui.hwnd_list, LB_SETCURSEL, target as WPARAM, 0);
+    }
+    SendMessageW(ui.hwnd_list, WM_SETREDRAW, 1, 0);
+    InvalidateRect(ui.hwnd_list, null_ptr(), 1);
+}
+
 unsafe fn on_clipboard_update(hwnd: HWND) {
     let Some(ui) = UI.get() else { return };
     let Some(captured) = read_clipboard_content(hwnd, ui.fmt_png, ui.fmt_gif) else {
         return;
     };
 
-    enum Prepared {
-        Text(String),
-        Blob { mime: String, bytes: Vec<u8> },
-    }
-
     let prepared = match captured {
-        ClipboardContent::Text(t) => Prepared::Text(t),
-        ClipboardContent::Blob { mime, bytes } => Prepared::Blob { mime, bytes },
+        ClipboardContent::Text(t) => PreparedCapture::Text(t),
+        ClipboardContent::Blob { mime, bytes } => PreparedCapture::Blob { mime, bytes },
         ClipboardContent::Dib(dib) => match dib_to_png(&dib) {
-            Some(png) => Prepared::Blob {
+            Some(png) => PreparedCapture::Blob {
                 mime: "image/png".to_string(),
                 bytes: png,
             },
@@ -1946,33 +2113,15 @@ unsafe fn on_clipboard_update(hwnd: HWND) {
         st.last_restored_hashes
             .retain(|(_, ts)| now.duration_since(*ts) < Duration::from_secs(3));
 
-        match prepared {
-            Prepared::Text(text) => {
-                let mime = "text/plain;charset=utf-8";
-                let hash = compute_hash(mime, text.as_bytes());
-                if st.last_restored_hashes.iter().any(|(h, _)| h == &hash) {
-                    return;
-                }
-                if st.store.config().ignore_sensitive && sensitive::looks_sensitive_text(&text) {
-                    return;
-                }
-                if !text.trim().is_empty() && st.store.insert_text(&text, mime, None).is_ok() {
-                    st.dirty_history = true;
-                    st.dirty_pinned = true;
-                    refresh_needed = true;
-                }
-            }
-            Prepared::Blob { mime, bytes } => {
-                let hash = compute_hash(&mime, &bytes);
-                if st.last_restored_hashes.iter().any(|(h, _)| h == &hash) {
-                    return;
-                }
-                if st.store.insert_blob(&bytes, &mime, None).is_ok() {
-                    st.dirty_history = true;
-                    st.dirty_pinned = true;
-                    refresh_needed = true;
-                }
-            }
+        let Some(ref store) = st.store else {
+            st.pending_captures.push(prepared);
+            return;
+        };
+
+        if ingest_prepared_into_store(store, prepared, &st.last_restored_hashes) {
+            st.dirty_history = true;
+            st.dirty_pinned = true;
+            refresh_needed = true;
         }
     });
 
@@ -2198,12 +2347,13 @@ unsafe fn refresh_list(preserve_idx: i32) {
             }
         };
         let st = guard.as_mut()?;
+        let store = st.store.as_ref()?;
         let mut rows: Vec<ListRow> = Vec::new();
 
         let q_trim = query.trim();
         if q_trim.starts_with(';') {
             let q_lower = q_trim.to_ascii_lowercase();
-            if let Ok(exps) = st.store.list_expansions(true) {
+            if let Ok(exps) = store.list_expansions(true) {
                 for exp in exps {
                     if exp.trigger.to_ascii_lowercase().starts_with(&q_lower) {
                         rows.push(ListRow::Expansion(exp));
@@ -2219,9 +2369,9 @@ unsafe fn refresh_list(preserve_idx: i32) {
             offset: 0,
         };
         let entries = if q_trim.is_empty() {
-            st.store.list(&filter).unwrap_or_default()
+            store.list(&filter).unwrap_or_default()
         } else {
-            st.store.search(q_trim, &filter).unwrap_or_default()
+            store.search(q_trim, &filter).unwrap_or_default()
         };
         for e in entries {
             rows.push(ListRow::Entry(e));
@@ -2244,18 +2394,7 @@ unsafe fn refresh_list(preserve_idx: i32) {
     });
 
     let Some(lines) = display else { return };
-
-    SendMessageW(ui.hwnd_list, WM_SETREDRAW, 0, 0);
-    SendMessageW(ui.hwnd_list, LB_RESETCONTENT, 0, 0);
-    for line in &lines {
-        SendMessageW(ui.hwnd_list, LB_ADDSTRING, 0, line.as_ptr() as LPARAM);
-    }
-    if !lines.is_empty() {
-        let target = preserve_idx.clamp(0, (lines.len() as i32) - 1);
-        SendMessageW(ui.hwnd_list, LB_SETCURSEL, target as WPARAM, 0);
-    }
-    SendMessageW(ui.hwnd_list, WM_SETREDRAW, 1, 0);
-    InvalidateRect(ui.hwnd_list, null_ptr(), 1);
+    populate_main_listbox(&ui, &lines, preserve_idx);
 
     update_preview();
 }
@@ -2311,22 +2450,20 @@ unsafe fn update_preview() {
             ListRow::Entry(summary) => {
                 st.current_is_pinned = summary.is_pinned;
                 let meta = format!("{}  •  {} B  •  Copy only", summary.mime_type, summary.byte_size);
+                let full_opt = st.store.as_ref().and_then(|store| store.get_entry(summary.id).ok());
                 if matches!(summary.kind, EntryKind::Image | EntryKind::Gif) {
-                    if let Ok(full) = st.store.get_entry(summary.id) {
-                        if let Some(blob_path) = full.blob_path {
+                    if let Some(ref full) = full_opt {
+                        if let Some(ref blob_path) = full.blob_path {
                             return Some(PreviewInfo::Media {
                                 meta,
-                                mime: full.mime_type,
-                                blob_path,
+                                mime: full.mime_type.clone(),
+                                blob_path: blob_path.clone(),
                                 thumb_path: summary.thumb_path,
                             });
                         }
                     }
                 }
-                let text = st
-                    .store
-                    .get_entry(summary.id)
-                    .ok()
+                let text = full_opt
                     .and_then(|e| e.text_content)
                     .unwrap_or_else(|| summary.preview.clone());
                 Some(PreviewInfo::Text {
@@ -2479,11 +2616,12 @@ unsafe fn toggle_pin_selected() {
     let ok = STATE.with(|s| {
         let Ok(mut guard) = s.try_borrow_mut() else { return false };
         let Some(ref mut st) = *guard else { return false };
+        let Some(ref store) = st.store else { return false };
         if let Some(ListRow::Entry(entry)) = st.rows.get(idx as usize) {
             if entry.is_pinned {
-                let _ = st.store.unpin(entry.id);
+                let _ = store.unpin(entry.id);
             } else {
-                let _ = st.store.pin(entry.id);
+                let _ = store.pin(entry.id);
             }
             st.dirty_history = true;
             st.dirty_pinned = true;
@@ -2501,15 +2639,16 @@ unsafe fn delete_at_index(idx: i32) {
     let deleted = STATE.with(|s| {
         let Ok(mut guard) = s.try_borrow_mut() else { return false };
         let Some(ref mut st) = *guard else { return false };
+        let Some(ref store) = st.store else { return false };
         match st.rows.get(idx as usize) {
             Some(ListRow::Entry(entry)) => {
-                let _ = st.store.delete(entry.id);
+                let _ = store.delete(entry.id);
                 st.dirty_history = true;
                 st.dirty_pinned = true;
                 true
             }
             Some(ListRow::Expansion(exp)) => {
-                let _ = st.store.remove_expansion(&exp.trigger);
+                let _ = store.remove_expansion(&exp.trigger);
                 st.dirty_expand = true;
                 true
             }
@@ -2530,7 +2669,8 @@ unsafe fn refresh_expand_list(preserve_idx: i32) {
     let lines: Option<Vec<Vec<u16>>> = STATE.with(|s| {
         let Ok(mut guard) = s.try_borrow_mut() else { return None };
         let st = guard.as_mut()?;
-        st.expansions = st.store.list_expansions(false).unwrap_or_default();
+        let store = st.store.as_ref()?;
+        st.expansions = store.list_expansions(false).unwrap_or_default();
         st.dirty_expand = false;
         let out = st
             .expansions
@@ -2576,7 +2716,9 @@ unsafe fn add_expansion_from_inputs() {
     let ok = STATE.with(|s| {
         let Ok(mut guard) = s.try_borrow_mut() else { return false };
         let Some(ref mut st) = *guard else { return false };
-        st.store.add_expansion(key_t, &val).is_ok()
+        st.store
+            .as_ref()
+            .is_some_and(|store| store.add_expansion(key_t, &val).is_ok())
     });
 
     if ok {
@@ -2598,8 +2740,9 @@ unsafe fn delete_expansion_at_index(idx: i32) {
     let removed_trig = STATE.with(|s| {
         let Ok(mut guard) = s.try_borrow_mut() else { return None };
         let st = guard.as_mut()?;
+        let store = st.store.as_ref()?;
         let trig = st.expansions.get(idx as usize)?.trigger.clone();
-        if st.store.remove_expansion(&trig).is_ok() {
+        if store.remove_expansion(&trig).is_ok() {
             Some(trig)
         } else {
             None
@@ -2621,9 +2764,9 @@ unsafe fn trigger_selected_expansion_and_hide() {
     let payload = STATE.with(|s| {
         let Ok(mut guard) = s.try_borrow_mut() else { return None };
         let st = guard.as_mut()?;
+        let delay = st.store.as_ref()?.config().paste_delay_ms;
         let exp = st.expansions.get(idx as usize)?.clone();
         let text = exp.replacement;
-        let delay = st.store.config().paste_delay_ms;
         let prev = st.prev_foreground;
         let hash = compute_hash("text/plain;charset=utf-8", text.as_bytes());
         st.last_restored_hashes.push((hash, Instant::now()));
@@ -2677,8 +2820,8 @@ unsafe fn copy_selected_and_hide() {
             return None;
         };
         let st = guard.as_mut()?;
+        let delay_ms = st.store.as_ref()?.config().paste_delay_ms;
         let row = st.rows.get(idx as usize)?.clone();
-        let delay_ms = st.store.config().paste_delay_ms;
         let prev = st.prev_foreground;
         let now = Instant::now();
 
@@ -2695,7 +2838,7 @@ unsafe fn copy_selected_and_hide() {
                 })
             }
             ListRow::Entry(summary) => {
-                let entry = st.store.get_entry(summary.id).ok()?;
+                let entry = st.store.as_ref()?.get_entry(summary.id).ok()?;
                 st.last_restored_hashes.push((entry.content_hash.clone(), now));
                 if matches!(entry.kind, EntryKind::Image | EntryKind::Gif) {
                     if let Some(ref bp) = entry.blob_path {
