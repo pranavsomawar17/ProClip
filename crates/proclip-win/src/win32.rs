@@ -62,6 +62,17 @@ pub const LBS_OWNERDRAWFIXED: DWORD = 0x0010;
 pub const LBS_HASSTRINGS: DWORD = 0x0040;
 pub const LBS_NOINTEGRALHEIGHT: DWORD = 0x0100;
 
+pub type HKEY = *mut c_void;
+
+pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001usize as HKEY;
+pub const KEY_READ: DWORD = 0x0002_0019;
+pub const KEY_WRITE: DWORD = 0x0002_0006;
+pub const REG_SZ: DWORD = 1;
+
+pub const CBS_DROPDOWNLIST: DWORD = 0x0003;
+pub const CBS_OWNERDRAWFIXED: DWORD = 0x0010;
+pub const CBS_HASSTRINGS: DWORD = 0x0200;
+
 pub const BS_PUSHBUTTON: DWORD = 0x0000;
 pub const BS_OWNERDRAW: DWORD = 0x000B;
 
@@ -74,8 +85,10 @@ pub const WM_SIZE: UINT = 0x0005;
 pub const WM_ACTIVATE: UINT = 0x0006;
 pub const WM_SETFOCUS: UINT = 0x0007;
 pub const WM_PAINT: UINT = 0x000F;
+pub const WM_QUERYENDSESSION: UINT = 0x0011;
 pub const WM_SETREDRAW: UINT = 0x000B;
 pub const WM_ERASEBKGND: UINT = 0x0014;
+pub const WM_ENDSESSION: UINT = 0x0016;
 pub const WM_SETFONT: UINT = 0x0030;
 pub const WM_MEASUREITEM: UINT = 0x002C;
 pub const WM_DRAWITEM: UINT = 0x002B;
@@ -93,17 +106,33 @@ pub const WM_CLIPBOARDUPDATE: UINT = 0x031D;
 pub const WM_USER: UINT = 0x0400;
 pub const WM_APP_SHOW: UINT = WM_USER + 1;
 pub const WM_APP_PREVIEW_READY: UINT = WM_USER + 2;
+pub const WM_APP_STORE_READY: UINT = WM_USER + 3;
 
 pub const WA_INACTIVE: WORD = 0;
 
 pub const EN_CHANGE: WORD = 0x0300;
 pub const LBN_SELCHANGE: WORD = 1;
 pub const LBN_DBLCLK: WORD = 2;
+pub const CBN_SELCHANGE: WORD = 1;
+pub const CBN_DROPDOWN: WORD = 7;
+pub const CBN_CLOSEUP: WORD = 8;
 pub const BN_CLICKED: WORD = 0;
 
 pub const ODT_BUTTON: UINT = 4;
+pub const ODT_COMBOBOX: UINT = 3;
 pub const ODT_LISTBOX: UINT = 2;
 pub const ODS_SELECTED: UINT = 0x0001;
+pub const ODS_COMBOBOXEDIT: UINT = 0x1000;
+
+pub const CB_ADDSTRING: UINT = 0x0143;
+pub const CB_GETCURSEL: UINT = 0x0147;
+pub const CB_GETLBTEXT: UINT = 0x0148;
+pub const CB_GETLBTEXTLEN: UINT = 0x0149;
+pub const CB_RESETCONTENT: UINT = 0x014B;
+pub const CB_SETCURSEL: UINT = 0x014E;
+pub const CB_SHOWDROPDOWN: UINT = 0x014F;
+pub const CB_SETITEMHEIGHT: UINT = 0x0153;
+pub const CB_GETDROPPEDSTATE: UINT = 0x0157;
 
 pub const LB_ADDSTRING: UINT = 0x0180;
 pub const LB_RESETCONTENT: UINT = 0x0184;
@@ -512,6 +541,35 @@ extern "system" {
         hSrc: i32,
         ftn: BLENDFUNCTION,
     ) -> BOOL;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    pub fn RegOpenKeyExW(
+        hKey: HKEY,
+        lpSubKey: *const u16,
+        ulOptions: DWORD,
+        samDesired: DWORD,
+        phkResult: *mut HKEY,
+    ) -> LONG;
+    pub fn RegSetValueExW(
+        hKey: HKEY,
+        lpValueName: *const u16,
+        Reserved: DWORD,
+        dwType: DWORD,
+        lpData: *const u8,
+        cbData: DWORD,
+    ) -> LONG;
+    pub fn RegDeleteValueW(hKey: HKEY, lpValueName: *const u16) -> LONG;
+    pub fn RegQueryValueExW(
+        hKey: HKEY,
+        lpValueName: *const u16,
+        lpReserved: *mut DWORD,
+        lpType: *mut DWORD,
+        lpData: *mut u8,
+        lpcbData: *mut DWORD,
+    ) -> LONG;
+    pub fn RegCloseKey(hKey: HKEY) -> LONG;
 }
 
 #[link(name = "kernel32")]
@@ -1180,4 +1238,82 @@ pub fn rgb(r: u8, g: u8, b: u8) -> DWORD {
 
 pub fn null_ptr<T>() -> *const T {
     null()
+}
+
+pub unsafe fn combo_get_text(hwnd: HWND, idx: i32) -> String {
+    if idx < 0 {
+        return String::new();
+    }
+    let len = SendMessageW(hwnd, CB_GETLBTEXTLEN, idx as WPARAM, 0);
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (len as usize) + 1];
+    let copied = SendMessageW(hwnd, CB_GETLBTEXT, idx as WPARAM, buf.as_mut_ptr() as LPARAM);
+    if copied <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..copied as usize])
+}
+
+const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE: &str = "ProClip";
+
+/// Checks whether ProClip background autostart is registered in `HKCU\...\Run`.
+pub fn is_windows_autostart_enabled() -> bool {
+    unsafe {
+        let mut hkey: HKEY = null_mut();
+        let sub = to_wide(RUN_SUBKEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return false;
+        }
+        let val = to_wide(RUN_VALUE);
+        let mut dw_type: DWORD = 0;
+        let mut cb_data: DWORD = 0;
+        let rc = RegQueryValueExW(
+            hkey,
+            val.as_ptr(),
+            null_mut(),
+            &mut dw_type,
+            null_mut(),
+            &mut cb_data,
+        );
+        RegCloseKey(hkey);
+        rc == 0 && dw_type == REG_SZ && cb_data > 2
+    }
+}
+
+/// Registers or removes silent `--background` logon autostart in `HKCU\...\Run`
+/// (avoids `shell:startup` Explorer boot delays and requires zero UAC elevation).
+pub fn set_windows_autostart(enabled: bool) -> bool {
+    unsafe {
+        let mut hkey: HKEY = null_mut();
+        let sub = to_wide(RUN_SUBKEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_WRITE, &mut hkey) != 0 {
+            return false;
+        }
+        let val = to_wide(RUN_VALUE);
+        let ok = if enabled {
+            if let Ok(exe) = std::env::current_exe() {
+                let cmd = format!("\"{}\" --background", exe.display());
+                let wide = to_wide(&cmd);
+                let byte_len = (wide.len() * 2) as DWORD;
+                RegSetValueExW(
+                    hkey,
+                    val.as_ptr(),
+                    0,
+                    REG_SZ,
+                    wide.as_ptr() as *const u8,
+                    byte_len,
+                ) == 0
+            } else {
+                false
+            }
+        } else {
+            let rc = RegDeleteValueW(hkey, val.as_ptr());
+            rc == 0 || rc == 2 // ERROR_FILE_NOT_FOUND
+        };
+        RegCloseKey(hkey);
+        ok
+    }
 }
