@@ -305,6 +305,7 @@ struct UiHandles {
     preview_w: i32,
     preview_h: i32,
     palette: ThemePalette,
+    instance: HINSTANCE,
     hwnd_main: HWND,
     hwnd_btn_history: HWND,
     hwnd_btn_pinned: HWND,
@@ -612,100 +613,15 @@ pub fn run() -> anyhow::Result<()> {
             0, 0, 10, 10, hwnd, ID_IMG_PREVIEW, instance,
         );
 
-        // Expand controls
-        let hwnd_exp_key = create_window_simple(
-            0, "EDIT", "", WS_CHILD | ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP,
-            0, 0, 10, 10, hwnd, ID_EXP_KEY, instance,
-        );
-        SendMessageW(hwnd_exp_key, EM_SETCUEBANNER, 1, to_wide("Key (e.g. ;gmail)").as_ptr() as LPARAM);
-
-        let hwnd_exp_pipe = create_window_simple(
-            0, "STATIC", "|", WS_CHILD | SS_CENTER,
-            0, 0, 10, 10, hwnd, ID_EXP_PIPE, instance,
-        );
-        let hwnd_exp_val = create_window_simple(
-            0, "EDIT", "", WS_CHILD | ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP,
-            0, 0, 10, 10, hwnd, ID_EXP_VAL, instance,
-        );
-        SendMessageW(hwnd_exp_val, EM_SETCUEBANNER, 1, to_wide("Value (e.g. example@gmail.com)").as_ptr() as LPARAM);
-
-        let hwnd_exp_add = create_window_simple(
-            0, "BUTTON", "+ Add", WS_CHILD | BS_OWNERDRAW,
-            0, 0, 10, 10, hwnd, ID_EXP_ADD, instance,
-        );
-        let hwnd_exp_list = create_window_simple(
-            0, "LISTBOX", "",
-            WS_CHILD | WS_VSCROLL | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
-            0, 0, 10, 10, hwnd, ID_EXP_LIST, instance,
-        );
-        apply_dark_scrollbar(hwnd_exp_list);
-
-        let hwnd_exp_status = create_window_simple(
-            0, "STATIC", "Add ;trigger | value (;keys auto-paste on Enter/DblClick)",
-            WS_CHILD, 0, 0, 10, 10, hwnd, ID_EXP_STATUS, instance,
-        );
-
-        // Settings + Help controls
-        let hwnd_set_theme = create_window_simple(
-            0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
-            0, 0, 10, 10, hwnd, ID_SET_THEME_BTN, instance,
-        );
-        let hwnd_set_font = create_window_simple(
-            0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
-            0, 0, 10, 10, hwnd, ID_SET_FONT_BTN, instance,
-        );
-        let hwnd_set_size = create_window_simple(
-            0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
-            0, 0, 10, 10, hwnd, ID_SET_SIZE_BTN, instance,
-        );
-        let hwnd_set_corner = create_window_simple(
-            0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
-            0, 0, 10, 10, hwnd, ID_SET_CORNER_BTN, instance,
-        );
-        let hwnd_set_reset = create_window_simple(
-            0, "BUTTON", "Reset Defaults", WS_CHILD | BS_OWNERDRAW,
-            0, 0, 10, 10, hwnd, ID_SET_RESET_BTN, instance,
-        );
-        let hwnd_set_status = create_window_simple(
-            0, "STATIC", "UI Tweaks (saved automatically)", WS_CHILD,
-            0, 0, 10, 10, hwnd, ID_SET_STATUS, instance,
-        );
-        let hwnd_help_title = create_window_simple(
-            0, "STATIC", "Help & Shortcuts", WS_CHILD,
-            0, 0, 10, 10, hwnd, ID_HELP_TITLE, instance,
-        );
-        let hwnd_help_text = create_window_simple(
-            0, "EDIT", "",
-            WS_CHILD | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
-            0, 0, 10, 10, hwnd, ID_HELP_TEXT, instance,
-        );
-        SetWindowTextW(hwnd_help_text, to_wide(help_text_body()).as_ptr());
-        apply_dark_scrollbar(hwnd_help_text);
-
+        // Secondary tabs (Expand / Settings) are created lazily on first open for fast startup.
         let hwnd_footer = create_window_simple(
             0, "STATIC", "", WS_CHILD | WS_VISIBLE,
             0, 0, 10, 10, hwnd, ID_FOOTER, instance,
         );
 
-        // Subclasses
-        unsafe fn set_sub(
-            target: HWND,
-            proc_fn: WNDPROC,
-            slot: &'static std::thread::LocalKey<Cell<Option<WNDPROC>>>,
-        ) {
-            let orig = SetWindowLongPtrW(target, GWLP_WNDPROC, proc_fn as isize);
-            if orig != 0 {
-                slot.with(|c| c.set(Some(std::mem::transmute::<isize, WNDPROC>(orig))));
-            } else {
-                log_msg("WARNING: control subclass failed");
-            }
-        }
-        set_sub(hwnd_search, search_proc, &ORIG_SEARCH_PROC);
-        set_sub(hwnd_list, list_proc, &ORIG_LIST_PROC);
-        set_sub(hwnd_exp_list, exp_list_proc, &ORIG_EXP_LIST_PROC);
-        set_sub(hwnd_exp_key, exp_key_proc, &ORIG_EXP_KEY_PROC);
-        set_sub(hwnd_exp_val, exp_val_proc, &ORIG_EXP_VAL_PROC);
-        set_sub(hwnd_img_preview, img_preview_proc, &ORIG_IMG_PROC);
+        subclass_ctrl(hwnd_search, search_proc, &ORIG_SEARCH_PROC);
+        subclass_ctrl(hwnd_list, list_proc, &ORIG_LIST_PROC);
+        subclass_ctrl(hwnd_img_preview, img_preview_proc, &ORIG_IMG_PROC);
 
         let fmt_png = RegisterClipboardFormatW(to_wide("PNG").as_ptr());
         let fmt_gif = RegisterClipboardFormatW(to_wide("GIF").as_ptr());
@@ -719,6 +635,7 @@ pub fn run() -> anyhow::Result<()> {
             preview_w: 100,
             preview_h: 100,
             palette: pal,
+            instance,
             hwnd_main: hwnd,
             hwnd_btn_history,
             hwnd_btn_pinned,
@@ -731,20 +648,20 @@ pub fn run() -> anyhow::Result<()> {
             hwnd_preview,
             hwnd_img_preview,
             hwnd_footer,
-            hwnd_exp_key,
-            hwnd_exp_pipe,
-            hwnd_exp_val,
-            hwnd_exp_add,
-            hwnd_exp_list,
-            hwnd_exp_status,
-            hwnd_set_theme,
-            hwnd_set_font,
-            hwnd_set_size,
-            hwnd_set_corner,
-            hwnd_set_reset,
-            hwnd_set_status,
-            hwnd_help_title,
-            hwnd_help_text,
+            hwnd_exp_key: null_mut(),
+            hwnd_exp_pipe: null_mut(),
+            hwnd_exp_val: null_mut(),
+            hwnd_exp_add: null_mut(),
+            hwnd_exp_list: null_mut(),
+            hwnd_exp_status: null_mut(),
+            hwnd_set_theme: null_mut(),
+            hwnd_set_font: null_mut(),
+            hwnd_set_size: null_mut(),
+            hwnd_set_corner: null_mut(),
+            hwnd_set_reset: null_mut(),
+            hwnd_set_status: null_mut(),
+            hwnd_help_title: null_mut(),
+            hwnd_help_text: null_mut(),
             font_ui,
             font_bold,
             font_small,
@@ -861,6 +778,141 @@ fn checkpoint_store() {
             }
         }
     });
+}
+
+unsafe fn subclass_ctrl(
+    target: HWND,
+    proc_fn: WNDPROC,
+    slot: &'static std::thread::LocalKey<Cell<Option<WNDPROC>>>,
+) {
+    let orig = SetWindowLongPtrW(target, GWLP_WNDPROC, proc_fn as isize);
+    if orig != 0 {
+        slot.with(|c| c.set(Some(std::mem::transmute::<isize, WNDPROC>(orig))));
+    } else {
+        log_msg("WARNING: control subclass failed");
+    }
+}
+
+unsafe fn show_if(hwnd: HWND, cmd: i32) {
+    if !hwnd.is_null() {
+        ShowWindow(hwnd, cmd);
+    }
+}
+
+unsafe fn move_if(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
+    if !hwnd.is_null() {
+        MoveWindow(hwnd, x, y, w, h, 1);
+    }
+}
+
+unsafe fn ensure_expand_controls() {
+    let Some(mut ui) = UI.get() else { return };
+    if !ui.hwnd_exp_key.is_null() {
+        return;
+    }
+    let hwnd = ui.hwnd_main;
+    let instance = ui.instance;
+
+    let hwnd_exp_key = create_window_simple(
+        0, "EDIT", "", WS_CHILD | ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP,
+        0, 0, 10, 10, hwnd, ID_EXP_KEY, instance,
+    );
+    SendMessageW(hwnd_exp_key, EM_SETCUEBANNER, 1, to_wide("Key (e.g. ;gmail)").as_ptr() as LPARAM);
+
+    let hwnd_exp_pipe = create_window_simple(
+        0, "STATIC", "|", WS_CHILD | SS_CENTER,
+        0, 0, 10, 10, hwnd, ID_EXP_PIPE, instance,
+    );
+    let hwnd_exp_val = create_window_simple(
+        0, "EDIT", "", WS_CHILD | ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP,
+        0, 0, 10, 10, hwnd, ID_EXP_VAL, instance,
+    );
+    SendMessageW(hwnd_exp_val, EM_SETCUEBANNER, 1, to_wide("Value (e.g. example@gmail.com)").as_ptr() as LPARAM);
+
+    let hwnd_exp_add = create_window_simple(
+        0, "BUTTON", "+ Add", WS_CHILD | BS_OWNERDRAW,
+        0, 0, 10, 10, hwnd, ID_EXP_ADD, instance,
+    );
+    let hwnd_exp_list = create_window_simple(
+        0, "LISTBOX", "",
+        WS_CHILD | WS_VSCROLL | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+        0, 0, 10, 10, hwnd, ID_EXP_LIST, instance,
+    );
+    apply_dark_scrollbar(hwnd_exp_list);
+
+    let hwnd_exp_status = create_window_simple(
+        0, "STATIC", "Add ;trigger | value (;keys auto-paste on Enter/DblClick)",
+        WS_CHILD, 0, 0, 10, 10, hwnd, ID_EXP_STATUS, instance,
+    );
+
+    subclass_ctrl(hwnd_exp_list, exp_list_proc, &ORIG_EXP_LIST_PROC);
+    subclass_ctrl(hwnd_exp_key, exp_key_proc, &ORIG_EXP_KEY_PROC);
+    subclass_ctrl(hwnd_exp_val, exp_val_proc, &ORIG_EXP_VAL_PROC);
+
+    ui.hwnd_exp_key = hwnd_exp_key;
+    ui.hwnd_exp_pipe = hwnd_exp_pipe;
+    ui.hwnd_exp_val = hwnd_exp_val;
+    ui.hwnd_exp_add = hwnd_exp_add;
+    ui.hwnd_exp_list = hwnd_exp_list;
+    ui.hwnd_exp_status = hwnd_exp_status;
+    UI.set(Some(ui));
+    apply_prefs_and_relayout(false);
+}
+
+unsafe fn ensure_settings_controls() {
+    let Some(mut ui) = UI.get() else { return };
+    if !ui.hwnd_set_status.is_null() {
+        return;
+    }
+    let hwnd = ui.hwnd_main;
+    let instance = ui.instance;
+
+    let hwnd_set_theme = create_window_simple(
+        0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
+        0, 0, 10, 10, hwnd, ID_SET_THEME_BTN, instance,
+    );
+    let hwnd_set_font = create_window_simple(
+        0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
+        0, 0, 10, 10, hwnd, ID_SET_FONT_BTN, instance,
+    );
+    let hwnd_set_size = create_window_simple(
+        0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
+        0, 0, 10, 10, hwnd, ID_SET_SIZE_BTN, instance,
+    );
+    let hwnd_set_corner = create_window_simple(
+        0, "BUTTON", "", WS_CHILD | BS_OWNERDRAW,
+        0, 0, 10, 10, hwnd, ID_SET_CORNER_BTN, instance,
+    );
+    let hwnd_set_reset = create_window_simple(
+        0, "BUTTON", "Reset Defaults", WS_CHILD | BS_OWNERDRAW,
+        0, 0, 10, 10, hwnd, ID_SET_RESET_BTN, instance,
+    );
+    let hwnd_set_status = create_window_simple(
+        0, "STATIC", "UI Tweaks (saved automatically)", WS_CHILD,
+        0, 0, 10, 10, hwnd, ID_SET_STATUS, instance,
+    );
+    let hwnd_help_title = create_window_simple(
+        0, "STATIC", "Help & Shortcuts", WS_CHILD,
+        0, 0, 10, 10, hwnd, ID_HELP_TITLE, instance,
+    );
+    let hwnd_help_text = create_window_simple(
+        0, "EDIT", "",
+        WS_CHILD | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
+        0, 0, 10, 10, hwnd, ID_HELP_TEXT, instance,
+    );
+    SetWindowTextW(hwnd_help_text, to_wide(help_text_body()).as_ptr());
+    apply_dark_scrollbar(hwnd_help_text);
+
+    ui.hwnd_set_theme = hwnd_set_theme;
+    ui.hwnd_set_font = hwnd_set_font;
+    ui.hwnd_set_size = hwnd_set_size;
+    ui.hwnd_set_corner = hwnd_set_corner;
+    ui.hwnd_set_reset = hwnd_set_reset;
+    ui.hwnd_set_status = hwnd_set_status;
+    ui.hwnd_help_title = hwnd_help_title;
+    ui.hwnd_help_text = hwnd_help_text;
+    UI.set(Some(ui));
+    apply_prefs_and_relayout(false);
 }
 
 /// Applies current `PREFS` (theme, fonts, window size, curved/square corners) and re-positions all controls.
@@ -1018,30 +1070,27 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         right: ui.rc_exp_top.right - add_w - sc(22),
         bottom: ui.rc_exp_key.bottom,
     };
-    MoveWindow(
+    move_if(
         ui.hwnd_exp_key,
         ui.rc_exp_key.left + sc(10),
         ui.rc_exp_key.top + sc(7),
         (ui.rc_exp_key.right - ui.rc_exp_key.left) - sc(20),
         sc(26),
-        1,
     );
-    MoveWindow(ui.hwnd_exp_pipe, pipe_x, ui.rc_exp_key.top + sc(6), sc(16), sc(28), 1);
-    MoveWindow(
+    move_if(ui.hwnd_exp_pipe, pipe_x, ui.rc_exp_key.top + sc(6), sc(16), sc(28));
+    move_if(
         ui.hwnd_exp_val,
         ui.rc_exp_val.left + sc(10),
         ui.rc_exp_val.top + sc(7),
         (ui.rc_exp_val.right - ui.rc_exp_val.left) - sc(20),
         sc(26),
-        1,
     );
-    MoveWindow(
+    move_if(
         ui.hwnd_exp_add,
         ui.rc_exp_top.right - add_w - sc(12),
         ui.rc_exp_top.top + sc(12),
         add_w,
         sc(40),
-        1,
     );
     ui.rc_exp_list = RECT {
         left: sc(18),
@@ -1049,15 +1098,14 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         right: win_w - sc(18),
         bottom: body_bottom,
     };
-    MoveWindow(
+    move_if(
         ui.hwnd_exp_list,
         ui.rc_exp_list.left + sc(10),
         ui.rc_exp_list.top + sc(10),
         (ui.rc_exp_list.right - ui.rc_exp_list.left) - sc(20),
         (ui.rc_exp_list.bottom - ui.rc_exp_list.top) - sc(20),
-        1,
     );
-    MoveWindow(ui.hwnd_exp_status, sc(376), sc(25), win_w - sc(394), sc(24), 1);
+    move_if(ui.hwnd_exp_status, sc(376), sc(25), win_w - sc(394), sc(24));
 
     // Settings + Help layout
     ui.rc_set_left = ui.rc_left;
@@ -1067,23 +1115,22 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
     let sy0 = ui.rc_set_left.top + sc(14);
     let sh = sc(40);
     let gap = sc(12);
-    MoveWindow(ui.hwnd_set_status, sx, sy0, sw, sc(24), 1);
-    MoveWindow(ui.hwnd_set_theme, sx, sy0 + sc(32), sw, sh, 1);
-    MoveWindow(ui.hwnd_set_font, sx, sy0 + sc(32) + (sh + gap), sw, sh, 1);
-    MoveWindow(ui.hwnd_set_size, sx, sy0 + sc(32) + 2 * (sh + gap), sw, sh, 1);
-    MoveWindow(ui.hwnd_set_corner, sx, sy0 + sc(32) + 3 * (sh + gap), sw, sh, 1);
-    MoveWindow(ui.hwnd_set_reset, sx, sy0 + sc(32) + 4 * (sh + gap) + sc(6), sw, sh, 1);
+    move_if(ui.hwnd_set_status, sx, sy0, sw, sc(24));
+    move_if(ui.hwnd_set_theme, sx, sy0 + sc(32), sw, sh);
+    move_if(ui.hwnd_set_font, sx, sy0 + sc(32) + (sh + gap), sw, sh);
+    move_if(ui.hwnd_set_size, sx, sy0 + sc(32) + 2 * (sh + gap), sw, sh);
+    move_if(ui.hwnd_set_corner, sx, sy0 + sc(32) + 3 * (sh + gap), sw, sh);
+    move_if(ui.hwnd_set_reset, sx, sy0 + sc(32) + 4 * (sh + gap) + sc(6), sw, sh);
 
     let hx = ui.rc_set_right.left + sc(16);
     let hw = (ui.rc_set_right.right - ui.rc_set_right.left) - sc(32);
-    MoveWindow(ui.hwnd_help_title, hx, ui.rc_set_right.top + sc(14), hw, sc(26), 1);
-    MoveWindow(
+    move_if(ui.hwnd_help_title, hx, ui.rc_set_right.top + sc(14), hw, sc(26));
+    move_if(
         ui.hwnd_help_text,
         hx,
         ui.rc_set_right.top + sc(46),
         hw,
         (ui.rc_set_right.bottom - ui.rc_set_right.top) - sc(62),
-        1,
     );
 
     MoveWindow(ui.hwnd_footer, sc(22), win_h - sc(30), win_w - sc(44), sc(22), 1);
@@ -1098,16 +1145,24 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_exp_list,
         ui.hwnd_help_text,
     ] {
-        SendMessageW(ctrl, WM_SETFONT, ui.font_ui as WPARAM, 1);
+        if !ctrl.is_null() {
+            SendMessageW(ctrl, WM_SETFONT, ui.font_ui as WPARAM, 1);
+        }
     }
     for &ctrl in &[ui.hwnd_exp_pipe, ui.hwnd_help_title] {
-        SendMessageW(ctrl, WM_SETFONT, ui.font_bold as WPARAM, 1);
+        if !ctrl.is_null() {
+            SendMessageW(ctrl, WM_SETFONT, ui.font_bold as WPARAM, 1);
+        }
     }
     for &ctrl in &[ui.hwnd_meta, ui.hwnd_exp_status, ui.hwnd_set_status, ui.hwnd_footer] {
-        SendMessageW(ctrl, WM_SETFONT, ui.font_small as WPARAM, 1);
+        if !ctrl.is_null() {
+            SendMessageW(ctrl, WM_SETFONT, ui.font_small as WPARAM, 1);
+        }
     }
     SendMessageW(ui.hwnd_list, LB_SETITEMHEIGHT, 0, ui.row_h as LPARAM);
-    SendMessageW(ui.hwnd_exp_list, LB_SETITEMHEIGHT, 0, ui.row_h as LPARAM);
+    if !ui.hwnd_exp_list.is_null() {
+        SendMessageW(ui.hwnd_exp_list, LB_SETITEMHEIGHT, 0, ui.row_h as LPARAM);
+    }
 
     UI.set(Some(ui));
     InvalidateRect(ui.hwnd_main, null_ptr(), 1);
@@ -1124,7 +1179,9 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_set_corner,
         ui.hwnd_set_reset,
     ] {
-        InvalidateRect(btn, null_ptr(), 1);
+        if !btn.is_null() {
+            InvalidateRect(btn, null_ptr(), 1);
+        }
     }
 }
 
@@ -2148,6 +2205,11 @@ unsafe fn toggle_popup_mode(target: ViewMode) {
 }
 
 unsafe fn open_view(mode: ViewMode, is_startup: bool) {
+    if mode == ViewMode::Expand {
+        ensure_expand_controls();
+    } else if mode == ViewMode::Settings {
+        ensure_settings_controls();
+    }
     let Some(ui) = UI.get() else { return };
 
     let already_visible = IsWindowVisible(ui.hwnd_main) != 0;
@@ -2198,21 +2260,21 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
         ShowWindow(ui.hwnd_img_preview, SW_HIDE);
     }
 
-    ShowWindow(ui.hwnd_exp_key, show_exp);
-    ShowWindow(ui.hwnd_exp_pipe, show_exp);
-    ShowWindow(ui.hwnd_exp_val, show_exp);
-    ShowWindow(ui.hwnd_exp_add, show_exp);
-    ShowWindow(ui.hwnd_exp_list, show_exp);
-    ShowWindow(ui.hwnd_exp_status, show_exp);
+    show_if(ui.hwnd_exp_key, show_exp);
+    show_if(ui.hwnd_exp_pipe, show_exp);
+    show_if(ui.hwnd_exp_val, show_exp);
+    show_if(ui.hwnd_exp_add, show_exp);
+    show_if(ui.hwnd_exp_list, show_exp);
+    show_if(ui.hwnd_exp_status, show_exp);
 
-    ShowWindow(ui.hwnd_set_theme, show_set);
-    ShowWindow(ui.hwnd_set_font, show_set);
-    ShowWindow(ui.hwnd_set_size, show_set);
-    ShowWindow(ui.hwnd_set_corner, show_set);
-    ShowWindow(ui.hwnd_set_reset, show_set);
-    ShowWindow(ui.hwnd_set_status, show_set);
-    ShowWindow(ui.hwnd_help_title, show_set);
-    ShowWindow(ui.hwnd_help_text, show_set);
+    show_if(ui.hwnd_set_theme, show_set);
+    show_if(ui.hwnd_set_font, show_set);
+    show_if(ui.hwnd_set_size, show_set);
+    show_if(ui.hwnd_set_corner, show_set);
+    show_if(ui.hwnd_set_reset, show_set);
+    show_if(ui.hwnd_set_status, show_set);
+    show_if(ui.hwnd_help_title, show_set);
+    show_if(ui.hwnd_help_text, show_set);
 
     match mode {
         ViewMode::History | ViewMode::Pinned => {
