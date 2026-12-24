@@ -12,14 +12,17 @@ taskkill /F /IM proclip-win.exe >nul 2>&1
 taskkill /F /IM proclip.exe >nul 2>&1
 echo       Done.
 
-:: Remove startup shortcut
-echo [2/4] Removing auto-start shortcut...
+:: Remove startup shortcut & HKCU Run registry entry
+echo [2/4] Removing auto-start entries...
 set "STARTUP=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
 if exist "%STARTUP%\ProClip.lnk" (
     del "%STARTUP%\ProClip.lnk"
     echo       Removed startup shortcut.
 ) else (
     echo       No startup shortcut found.
+)
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v ProClip /f >nul 2>&1 && (
+    echo       Removed HKCU Run registry autostart.
 )
 
 :: Remove binaries from common install locations

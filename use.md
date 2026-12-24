@@ -202,14 +202,14 @@ journalctl --user -u proclipd.service -f                        # Follow daemon 
 
 ## 9. Windows Usage (`proclip-win.exe`)
 
-`proclip-win.exe` combines the background clipboard listener and a DPI-scaled, curved dark Win32 popup UI with built-in **image/GIF support**, **auto-paste**, **click-outside dismissal**, and an **Expand editor**.
+`proclip-win.exe` combines the background clipboard listener and a DPI-scaled **Liquid Glass** Win32 popup UI with **Settings dropdowns**, **image/GIF support**, **click-outside dismissal**, and an **Expand editor**.
 
 ### Shortcuts & Controls
 | Shortcut / Control | Action |
 | :--- | :--- |
 | **`Win + J`** | Open **Clipboard History** (or hide if already open) |
 | **`Win + Alt + J`** | Open **Pinned Snippets** |
-| **`History` / `Pinned` / `Expand` tabs** | Switch view (`Ctrl + E` also opens Expand mode) |
+| **`History` / `Pinned` / `Expand` / `Settings`** | Switch view (`Ctrl + E` also opens Expand mode) |
 | **`Enter`** / **Double-click** | Copy selected text, image, or GIF (`;` keys like `;mail` also **auto-paste**) |
 | **`Ctrl + P`** / **Pin button** | Pin or unpin the selected item |
 | **`Right-click`** / **`Delete`** | Delete the selected item or expansion |
@@ -228,6 +228,6 @@ auto_paste = true
 ```
 
 ### Background Autostart & Troubleshooting
-- **Silent background startup on Windows:** Create a shortcut to `proclip-win.exe`, open **Properties**, append `--background` to **Target** (`"C:\path\to\proclip-win.exe" --background`), and place the shortcut in `Win + R` → `shell:startup`.
+- **Fast silent background startup on Windows:** Open **Settings → Auto-Start** inside `proclip-win.exe` and select **`Start Silently (Fast)`** (`HKCU\...\Run` with `--background`), or manually place a `--background` shortcut in `Win + R` → `shell:startup`.
 - **Logs:** Startup diagnostics and errors are written to `%LOCALAPPDATA%\proclip\proclip-win.log` (clipboard contents are never logged).
-- **Uninstall:** Run `uninstall.bat` to stop ProClip, remove the startup shortcut, delete binaries, and optionally wipe stored history.
+- **Uninstall:** Run `uninstall.bat` to stop ProClip, remove autostart entries, delete binaries, and optionally wipe stored history.

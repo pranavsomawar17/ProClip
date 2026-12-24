@@ -118,10 +118,12 @@ This runs tests, compiles release binaries, stops the daemon safely, installs to
 
 ## 6. Customizing the Windows UI
 
-On Windows, click the **`Settings`** tab in `proclip-win.exe` to change:
-- **Theme preset** (`Kanagawa Dark`, `Midnight Blue`, `Nord Slate`, `Catppuccin Mocha`, `Emerald Dark`, `Light Clean`)
-- **Text / Row Size** (`Compact 11pt` through `XL 16pt`)
+On Windows, click the **`Settings`** tab in `proclip-win.exe` and choose directly from the dropdowns (applied and saved automatically):
+- **Theme** (`Liquid Obsidian`, `Kanagawa Dark`, `Midnight Blue`, `Nord Slate`, `Catppuccin Mocha`, `Emerald Dark`, `Light Clean`)
+- **Backdrop** (`Liquid Glass (Translucent)`, `Frosted Subtle (Crisp)`, `Solid Matte (Opaque)`)
+- **Text Size** (`Compact 11pt` through `XL 16pt`)
 - **Window Size** (`820x500`, `900x560`, `1040x640`)
 - **Corners** (`Curved` or `Square`)
+- **Auto-Start** (`Manual Launch` or `Start Silently (Fast)` via `HKCU\...\Run --background`)
 
 Preferences are stored automatically at `%LOCALAPPDATA%\proclip\win-ui.conf`.

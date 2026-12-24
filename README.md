@@ -171,16 +171,14 @@ Binaries will be in `target\release\`.
 
 #### Step 3 — Run & Auto-Run Silently in Background
 
-1. **Manual launch:** Double-click **`proclip-win.exe`** — it opens the GUI immediately so you know it is active, and stays running in the background after you press `Esc` or copy an item.
-2. **Auto-run silently in the background on Windows startup (`shell:startup`):**
-   1. Right-click **`proclip-win.exe`** → **Create shortcut**.
-   2. Right-click the new shortcut → **Properties**.
-   3. In the **Target** field, append `--background` after the closing quote:
-      ```text
-      "C:\path\to\proclip-win.exe" --background
-      ```
-   4. Press **`Win + R`**, type `shell:startup`, press **`Enter`**, and move that shortcut into the Startup folder.
-   - *(On reboot, ProClip launches silently in the background without popping up a window, ready whenever you press `Win + J` or `Win + Alt + J`!)*
+1. **Manual launch:** Double-click **`proclip-win.exe`** — it opens the Liquid Glass GUI immediately, and stays running in the background after you press `Esc` or copy an item.
+2. **Fast one-click Auto-Start (Recommended):**
+   - Open the **`Settings`** tab inside ProClip and select **`Start Silently (Fast)`** in the **Auto-Start** dropdown.
+   - This registers `proclip-win.exe --background` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` so ProClip launches silently and immediately on login without Windows' `shell:startup` idle delay.
+3. **Alternative manual shortcut (`shell:startup`):**
+   1. Right-click **`proclip-win.exe`** → **Create shortcut** → **Properties**.
+   2. Append `--background` to **Target**: `"C:\path\to\proclip-win.exe" --background`
+   3. Move the shortcut into `Win + R` → `shell:startup`.
 
 #### Step 4 — Windows Keyboard Shortcuts & Features
 
@@ -188,14 +186,14 @@ Binaries will be in `target\release\`.
 | :--- | :--- |
 | **`Win + J`** | Open **Clipboard History** (latest first) |
 | **`Win + Alt + J`** | Open **Pinned Snippets** |
-| **Top tabs (`History` / `Pinned` / `Expand` / `Settings`)** | Switch views, manage `;key \| value` expansions, or tweak UI & read Help |
+| **Top tabs (`History` / `Pinned` / `Expand` / `Settings`)** | Switch views, manage `;key \| value` expansions, or pick UI dropdown tweaks & Help |
 | **`Enter`** or **Double-click** | Copy item to clipboard (only **Expand** entries auto-paste via `Ctrl+V`) |
 | **`Ctrl + P`** or **Pin button** | Pin / Unpin selected item |
 | **`Ctrl + E`** or **Expand tab** | Open the **`Key \| Value`** Text Expansion editor & quick-paste list |
 | **Right-click** or **`Delete`** | Delete the selected item or expansion |
 | **`Esc`** or **Click outside** | Close immediately without disturbing external clicks |
 
-- **Watermark Tips & Expand GUI:** Matches Linux `proclip-ui` search bar tips and provides a dedicated `Expand` tab + `Settings` tab with live Theme / Text Size / Window Size / Curved Edge tweaks and built-in Help.
+- **Liquid Glass UI & Settings Dropdowns:** Translucent acrylic blur backdrop, vertical glass sheen cards and pills, and dropdown selectors in **Settings** (`Theme`, `Backdrop`, `Text Size`, `Window Size`, `Corners`, `Auto-Start`) that apply immediately without extra clicks.
 - **Images & Animated GIFs:** Captured from clipboard (`PNG`, `GIF`, `CF_DIB`/`CF_DIBV5`, or single copied `.gif`/image file), previewed live (with GIF animation), and copied cleanly on Enter/double-click.
 
 #### Uninstalling on Windows
