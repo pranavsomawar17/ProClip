@@ -14,6 +14,10 @@
 //! `thread_local! Cell`s so `WM_PAINT`, `WM_DRAWITEM`, `WM_CTLCOLOR*`, and
 //! subclassed `WNDPROC`s never contend with `STATE`.
 
+use crate::glass::{
+    configure_glass_appearance, create_backdrop_window, draw_glass_surface, fill_vertical_gradient,
+    mix_rgb, sync_backdrop_window, BACKDROP_PRESETS,
+};
 use crate::win32::*;
 use proclip_core::imgutil::{decode_preview_frames, dib_to_png, image_to_dib, DecodedFrame};
 use proclip_core::store::compute_hash;
@@ -69,6 +73,29 @@ const LB_GETTOPINDEX: UINT = 0x018E;
 #[derive(Copy, Clone)]
 struct ThemePalette {
     name: &'static str,
+    is_dark: bool,
+    bg: DWORD,
+    bg_bot: DWORD,
+    panel: DWORD,
+    card_top: DWORD,
+    card_bot: DWORD,
+    input: DWORD,
+    btn: DWORD,
+    btn_top: DWORD,
+    btn_bot: DWORD,
+    border: DWORD,
+    sheen: DWORD,
+    accent: DWORD,
+    accent_bot: DWORD,
+    text: DWORD,
+    muted: DWORD,
+    dark_fg: DWORD,
+    gold: DWORD,
+}
+
+fn make_palette(
+    name: &'static str,
+    is_dark: bool,
     bg: DWORD,
     panel: DWORD,
     input: DWORD,
@@ -79,88 +106,132 @@ struct ThemePalette {
     muted: DWORD,
     dark_fg: DWORD,
     gold: DWORD,
+) -> ThemePalette {
+    let highlight = if is_dark { rgb(255, 255, 255) } else { rgb(255, 255, 255) };
+    let depth = if is_dark { rgb(6, 8, 14) } else { rgb(210, 218, 232) };
+    ThemePalette {
+        name,
+        is_dark,
+        bg,
+        bg_bot: mix_rgb(bg, depth, 22, 100),
+        panel,
+        card_top: mix_rgb(panel, highlight, if is_dark { 7 } else { 28 }, 100),
+        card_bot: mix_rgb(panel, depth, if is_dark { 18 } else { 10 }, 100),
+        input,
+        btn,
+        btn_top: mix_rgb(btn, highlight, if is_dark { 11 } else { 32 }, 100),
+        btn_bot: mix_rgb(btn, depth, if is_dark { 16 } else { 8 }, 100),
+        border,
+        sheen: mix_rgb(border, highlight, if is_dark { 42 } else { 75 }, 100),
+        accent,
+        accent_bot: mix_rgb(accent, depth, 20, 100),
+        text,
+        muted,
+        dark_fg,
+        gold,
+    }
 }
 
-fn palettes() -> [ThemePalette; 6] {
+fn palettes() -> [ThemePalette; 7] {
     [
-        ThemePalette {
-            name: "Kanagawa Dark",
-            bg: rgb(31, 31, 40),
-            panel: rgb(42, 42, 55),
-            input: rgb(36, 36, 48),
-            btn: rgb(52, 54, 72),
-            border: rgb(66, 70, 92),
-            accent: rgb(126, 156, 216),
-            text: rgb(220, 215, 186),
-            muted: rgb(147, 153, 178),
-            dark_fg: rgb(24, 24, 34),
-            gold: rgb(230, 195, 132),
-        },
-        ThemePalette {
-            name: "Midnight Blue",
-            bg: rgb(15, 23, 42),
-            panel: rgb(30, 41, 59),
-            input: rgb(22, 32, 50),
-            btn: rgb(51, 65, 85),
-            border: rgb(71, 85, 105),
-            accent: rgb(56, 189, 248),
-            text: rgb(226, 232, 240),
-            muted: rgb(148, 163, 184),
-            dark_fg: rgb(15, 23, 42),
-            gold: rgb(250, 204, 21),
-        },
-        ThemePalette {
-            name: "Nord Slate",
-            bg: rgb(46, 52, 64),
-            panel: rgb(59, 66, 82),
-            input: rgb(52, 58, 72),
-            btn: rgb(67, 76, 94),
-            border: rgb(76, 86, 106),
-            accent: rgb(136, 192, 208),
-            text: rgb(236, 239, 244),
-            muted: rgb(163, 174, 192),
-            dark_fg: rgb(36, 41, 51),
-            gold: rgb(235, 203, 139),
-        },
-        ThemePalette {
-            name: "Catppuccin Mocha",
-            bg: rgb(30, 30, 46),
-            panel: rgb(49, 50, 68),
-            input: rgb(36, 39, 58),
-            btn: rgb(69, 71, 90),
-            border: rgb(88, 91, 112),
-            accent: rgb(180, 190, 254),
-            text: rgb(205, 214, 244),
-            muted: rgb(166, 173, 200),
-            dark_fg: rgb(24, 24, 37),
-            gold: rgb(249, 226, 175),
-        },
-        ThemePalette {
-            name: "Emerald Dark",
-            bg: rgb(18, 26, 24),
-            panel: rgb(27, 40, 36),
-            input: rgb(22, 33, 30),
-            btn: rgb(38, 56, 50),
-            border: rgb(55, 80, 72),
-            accent: rgb(52, 211, 153),
-            text: rgb(224, 242, 234),
-            muted: rgb(148, 176, 165),
-            dark_fg: rgb(14, 22, 19),
-            gold: rgb(252, 211, 77),
-        },
-        ThemePalette {
-            name: "Light Clean",
-            bg: rgb(244, 246, 250),
-            panel: rgb(255, 255, 255),
-            input: rgb(235, 239, 246),
-            btn: rgb(226, 232, 242),
-            border: rgb(198, 206, 220),
-            accent: rgb(59, 130, 246),
-            text: rgb(24, 30, 42),
-            muted: rgb(100, 110, 130),
-            dark_fg: rgb(255, 255, 255),
-            gold: rgb(180, 100, 10),
-        },
+        make_palette(
+            "Liquid Obsidian",
+            true,
+            rgb(20, 22, 31),
+            rgb(31, 35, 49),
+            rgb(24, 28, 40),
+            rgb(42, 47, 66),
+            rgb(78, 90, 122),
+            rgb(122, 168, 248),
+            rgb(236, 241, 250),
+            rgb(154, 166, 194),
+            rgb(14, 18, 28),
+            rgb(244, 208, 128),
+        ),
+        make_palette(
+            "Kanagawa Dark",
+            true,
+            rgb(31, 31, 40),
+            rgb(42, 42, 55),
+            rgb(36, 36, 48),
+            rgb(52, 54, 72),
+            rgb(66, 70, 92),
+            rgb(126, 156, 216),
+            rgb(220, 215, 186),
+            rgb(147, 153, 178),
+            rgb(24, 24, 34),
+            rgb(230, 195, 132),
+        ),
+        make_palette(
+            "Midnight Blue",
+            true,
+            rgb(15, 23, 42),
+            rgb(30, 41, 59),
+            rgb(22, 32, 50),
+            rgb(51, 65, 85),
+            rgb(71, 85, 105),
+            rgb(56, 189, 248),
+            rgb(226, 232, 240),
+            rgb(148, 163, 184),
+            rgb(15, 23, 42),
+            rgb(250, 204, 21),
+        ),
+        make_palette(
+            "Nord Slate",
+            true,
+            rgb(46, 52, 64),
+            rgb(59, 66, 82),
+            rgb(52, 58, 72),
+            rgb(67, 76, 94),
+            rgb(76, 86, 106),
+            rgb(136, 192, 208),
+            rgb(236, 239, 244),
+            rgb(163, 174, 192),
+            rgb(36, 41, 51),
+            rgb(235, 203, 139),
+        ),
+        make_palette(
+            "Catppuccin Mocha",
+            true,
+            rgb(30, 30, 46),
+            rgb(49, 50, 68),
+            rgb(36, 39, 58),
+            rgb(69, 71, 90),
+            rgb(88, 91, 112),
+            rgb(180, 190, 254),
+            rgb(205, 214, 244),
+            rgb(166, 173, 200),
+            rgb(24, 24, 37),
+            rgb(249, 226, 175),
+        ),
+        make_palette(
+            "Emerald Dark",
+            true,
+            rgb(18, 26, 24),
+            rgb(27, 40, 36),
+            rgb(22, 33, 30),
+            rgb(38, 56, 50),
+            rgb(55, 80, 72),
+            rgb(52, 211, 153),
+            rgb(224, 242, 234),
+            rgb(148, 176, 165),
+            rgb(14, 22, 19),
+            rgb(252, 211, 77),
+        ),
+        make_palette(
+            "Light Clean",
+            false,
+            rgb(240, 244, 250),
+            rgb(255, 255, 255),
+            rgb(235, 239, 246),
+            rgb(226, 232, 242),
+            rgb(184, 196, 218),
+            rgb(59, 130, 246),
+            rgb(24, 30, 42),
+            rgb(100, 110, 130),
+            rgb(255, 255, 255),
+            rgb(180, 100, 10),
+        ),
     ]
 }
 
@@ -180,6 +251,7 @@ const SIZE_PRESETS: [(&str, i32, i32); 3] = [
 #[derive(Copy, Clone)]
 struct UiPrefs {
     theme_idx: usize,
+    backdrop_idx: usize,
     font_idx: usize,
     size_idx: usize,
     curved: bool,
@@ -189,6 +261,7 @@ impl Default for UiPrefs {
     fn default() -> Self {
         Self {
             theme_idx: 0,
+            backdrop_idx: 0,
             font_idx: 1,
             size_idx: 1,
             curved: true,
@@ -214,6 +287,11 @@ impl UiPrefs {
                     "theme" => {
                         if let Ok(n) = v.parse::<usize>() {
                             p.theme_idx = n % palettes().len();
+                        }
+                    }
+                    "backdrop" => {
+                        if let Ok(n) = v.parse::<usize>() {
+                            p.backdrop_idx = n % BACKDROP_PRESETS.len();
                         }
                     }
                     "font" => {
@@ -242,8 +320,9 @@ impl UiPrefs {
                 let _ = std::fs::create_dir_all(parent);
             }
             let content = format!(
-                "theme={}\nfont={}\nsize={}\ncurved={}\n",
+                "theme={}\nbackdrop={}\nfont={}\nsize={}\ncurved={}\n",
                 self.theme_idx,
+                self.backdrop_idx,
                 self.font_idx,
                 self.size_idx,
                 if self.curved { 1 } else { 0 }
@@ -307,6 +386,9 @@ struct UiHandles {
     palette: ThemePalette,
     instance: HINSTANCE,
     hwnd_main: HWND,
+    hwnd_glass: HWND,
+    last_win_x: i32,
+    last_win_y: i32,
     hwnd_btn_history: HWND,
     hwnd_btn_pinned: HWND,
     hwnd_btn_expand: HWND,
@@ -340,6 +422,9 @@ struct UiHandles {
     brush_input: HBRUSH,
     brush_accent: HBRUSH,
     brush_btn: HBRUSH,
+    brush_sheen: HBRUSH,
+    brush_dark_fg: HBRUSH,
+    brush_text: HBRUSH,
     pen_border: HPEN,
     pen_accent: HPEN,
     rc_search: RECT,
@@ -387,7 +472,7 @@ struct AppState {
 thread_local! {
     static STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
     static UI: Cell<Option<UiHandles>> = const { Cell::new(None) };
-    static PREFS: Cell<UiPrefs> = const { Cell::new(UiPrefs { theme_idx: 0, font_idx: 1, size_idx: 1, curved: true }) };
+    static PREFS: Cell<UiPrefs> = const { Cell::new(UiPrefs { theme_idx: 0, backdrop_idx: 0, font_idx: 1, size_idx: 1, curved: true }) };
     static VIEW: Cell<ViewMode> = const { Cell::new(ViewMode::History) };
     static IS_ACTIVATED: Cell<bool> = const { Cell::new(false) };
     static IN_MODAL: Cell<bool> = const { Cell::new(false) };
@@ -494,6 +579,9 @@ pub fn run() -> anyhow::Result<()> {
         let brush_input = CreateSolidBrush(pal.input);
         let brush_accent = CreateSolidBrush(pal.accent);
         let brush_btn = CreateSolidBrush(pal.btn);
+        let brush_sheen = CreateSolidBrush(pal.sheen);
+        let brush_dark_fg = CreateSolidBrush(pal.dark_fg);
+        let brush_text = CreateSolidBrush(pal.text);
         let pen_border = CreatePen(PS_SOLID, sc(1).max(1), pal.border);
         let pen_accent = CreatePen(PS_SOLID, sc(2).max(1), pal.accent);
 
@@ -521,8 +609,9 @@ pub fn run() -> anyhow::Result<()> {
         }
 
         let (x, y) = centered_origin(win_w, win_h);
+        let hwnd_glass = create_backdrop_window(instance);
         let hwnd = create_window_simple(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             "ProClipWinClass",
             "ProClip",
             WS_POPUP | WS_CLIPCHILDREN,
@@ -637,6 +726,9 @@ pub fn run() -> anyhow::Result<()> {
             palette: pal,
             instance,
             hwnd_main: hwnd,
+            hwnd_glass,
+            last_win_x: x,
+            last_win_y: y,
             hwnd_btn_history,
             hwnd_btn_pinned,
             hwnd_btn_expand,
@@ -670,6 +762,9 @@ pub fn run() -> anyhow::Result<()> {
             brush_input,
             brush_accent,
             brush_btn,
+            brush_sheen,
+            brush_dark_fg,
+            brush_text,
             pen_border,
             pen_accent,
             rc_search: RECT::default(),
@@ -935,6 +1030,9 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         DeleteObject(ui.brush_input);
         DeleteObject(ui.brush_accent);
         DeleteObject(ui.brush_btn);
+        DeleteObject(ui.brush_sheen);
+        DeleteObject(ui.brush_dark_fg);
+        DeleteObject(ui.brush_text);
         DeleteObject(ui.pen_border);
         DeleteObject(ui.pen_accent);
         DeleteObject(ui.font_ui);
@@ -946,6 +1044,9 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.brush_input = CreateSolidBrush(pal.input);
         ui.brush_accent = CreateSolidBrush(pal.accent);
         ui.brush_btn = CreateSolidBrush(pal.btn);
+        ui.brush_sheen = CreateSolidBrush(pal.sheen);
+        ui.brush_dark_fg = CreateSolidBrush(pal.dark_fg);
+        ui.brush_text = CreateSolidBrush(pal.text);
         ui.pen_border = CreatePen(PS_SOLID, sc(1).max(1), pal.border);
         ui.pen_accent = CreatePen(PS_SOLID, sc(2).max(1), pal.accent);
 
@@ -954,25 +1055,34 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.font_small = make_ui_font("Segoe UI", (pt_size - 2).max(9), ui.dpi, FW_NORMAL);
 
         let (cx, cy) = centered_origin(ui.win_w, ui.win_h);
+        ui.last_win_x = cx;
+        ui.last_win_y = cy;
         MoveWindow(ui.hwnd_main, cx, cy, ui.win_w, ui.win_h, 1);
     }
 
-    // Apply corners
-    if prefs.curved {
-        let dwm_ok = apply_dwm_rounded_dark(ui.hwnd_main, pal.accent);
-        ui.dwm_rounded = dwm_ok;
-        if !dwm_ok {
-            let r = sc(20);
-            let rgn = CreateRoundRectRgn(0, 0, ui.win_w + 1, ui.win_h + 1, r, r);
-            if !rgn.is_null() {
-                SetWindowRgn(ui.hwnd_main, rgn, 1);
-            }
-        } else {
-            SetWindowRgn(ui.hwnd_main, null_mut(), 1);
-        }
-    } else {
-        ui.dwm_rounded = false;
-        SetWindowRgn(ui.hwnd_main, null_mut(), 1);
+    let dwm_ok = configure_glass_appearance(
+        ui.hwnd_main,
+        ui.hwnd_glass,
+        ui.win_w,
+        ui.win_h,
+        ui.dpi,
+        pal.bg,
+        pal.accent,
+        prefs.curved,
+        pal.is_dark,
+        prefs.backdrop_idx,
+    );
+    ui.dwm_rounded = dwm_ok;
+    if IsWindowVisible(ui.hwnd_main) != 0 {
+        sync_backdrop_window(
+            ui.hwnd_glass,
+            ui.hwnd_main,
+            ui.last_win_x,
+            ui.last_win_y,
+            ui.win_w,
+            ui.win_h,
+            true,
+        );
     }
 
     let win_w = ui.win_w;
@@ -1459,7 +1569,8 @@ unsafe fn paint_main_window(hwnd: HWND) {
 
     let mut client = RECT::default();
     GetClientRect(hwnd, &mut client);
-    FillRect(hdc, &client, ui.brush_bg);
+    let pal = ui.palette;
+    fill_vertical_gradient(hdc, &client, pal.bg, pal.bg_bot);
 
     let prefs = PREFS.get();
     let r_outer = if prefs.curved { scale_px(20, ui.dpi) } else { 0 };
@@ -1474,24 +1585,49 @@ unsafe fn paint_main_window(hwnd: HWND) {
         fill_round_rect(hdc, &border_rc, r_outer, null_brush, ui.pen_accent);
     }
 
-    let r_card = if prefs.curved { scale_px(14, ui.dpi) } else { 2 };
+    let r_card = if prefs.curved { scale_px(16, ui.dpi) } else { 2 };
     let r_input = if prefs.curved { scale_px(12, ui.dpi) } else { 2 };
+
+    let draw_panel_card = |rc: &RECT| {
+        draw_glass_surface(
+            hdc,
+            rc,
+            r_card,
+            ui.brush_panel,
+            ui.pen_border,
+            pal.card_top,
+            pal.card_bot,
+            ui.brush_sheen,
+        );
+    };
+    let draw_input_pill = |rc: &RECT| {
+        draw_glass_surface(
+            hdc,
+            rc,
+            r_input,
+            ui.brush_input,
+            ui.pen_border,
+            pal.input,
+            pal.card_bot,
+            ui.brush_sheen,
+        );
+    };
 
     match VIEW.get() {
         ViewMode::History | ViewMode::Pinned => {
-            fill_round_rect(hdc, &ui.rc_search, r_input, ui.brush_input, ui.pen_border);
-            fill_round_rect(hdc, &ui.rc_left, r_card, ui.brush_panel, ui.pen_border);
-            fill_round_rect(hdc, &ui.rc_right, r_card, ui.brush_panel, ui.pen_border);
+            draw_input_pill(&ui.rc_search);
+            draw_panel_card(&ui.rc_left);
+            draw_panel_card(&ui.rc_right);
         }
         ViewMode::Expand => {
-            fill_round_rect(hdc, &ui.rc_exp_top, r_card, ui.brush_panel, ui.pen_border);
-            fill_round_rect(hdc, &ui.rc_exp_key, r_input, ui.brush_input, ui.pen_border);
-            fill_round_rect(hdc, &ui.rc_exp_val, r_input, ui.brush_input, ui.pen_border);
-            fill_round_rect(hdc, &ui.rc_exp_list, r_card, ui.brush_panel, ui.pen_border);
+            draw_panel_card(&ui.rc_exp_top);
+            draw_input_pill(&ui.rc_exp_key);
+            draw_input_pill(&ui.rc_exp_val);
+            draw_panel_card(&ui.rc_exp_list);
         }
         ViewMode::Settings => {
-            fill_round_rect(hdc, &ui.rc_set_left, r_card, ui.brush_panel, ui.pen_border);
-            fill_round_rect(hdc, &ui.rc_set_right, r_card, ui.brush_panel, ui.pen_border);
+            draw_panel_card(&ui.rc_set_left);
+            draw_panel_card(&ui.rc_set_right);
         }
     }
 
@@ -1549,10 +1685,13 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
 
     FillRect(hdc, &dis.rcItem, outer_brush);
 
-    let r = if prefs.curved { scale_px(12, ui.dpi) } else { 2 };
-    let fill = if is_active { ui.brush_accent } else { ui.brush_btn };
-    let pen = if is_active { ui.pen_accent } else { ui.pen_border };
-    fill_round_rect(hdc, &dis.rcItem, r, fill, pen);
+    let r = if prefs.curved { scale_px(14, ui.dpi) } else { 2 };
+    let (fill, pen, top_c, bot_c) = if is_active {
+        (ui.brush_accent, ui.pen_accent, pal.accent, pal.accent_bot)
+    } else {
+        (ui.brush_btn, ui.pen_border, pal.btn_top, pal.btn_bot)
+    };
+    draw_glass_surface(hdc, &dis.rcItem, r, fill, pen, top_c, bot_c, ui.brush_sheen);
 
     let old_font = SelectObject(hdc, ui.font_bold);
     SetBkMode(hdc, TRANSPARENT);
@@ -1618,8 +1757,17 @@ unsafe fn draw_owner_list_row(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
     };
 
     if selected {
-        let r = if prefs.curved { scale_px(10, ui.dpi) } else { 2 };
-        fill_round_rect(hdc, &pill, r, ui.brush_accent, ui.pen_accent);
+        let r = if prefs.curved { scale_px(11, ui.dpi) } else { 2 };
+        draw_glass_surface(
+            hdc,
+            &pill,
+            r,
+            ui.brush_accent,
+            ui.pen_accent,
+            pal.accent,
+            pal.accent_bot,
+            ui.brush_sheen,
+        );
     }
 
     let mut text_rc = RECT {
@@ -2210,7 +2358,7 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
     } else if mode == ViewMode::Settings {
         ensure_settings_controls();
     }
-    let Some(ui) = UI.get() else { return };
+    let Some(mut ui) = UI.get() else { return };
 
     let already_visible = IsWindowVisible(ui.hwnd_main) != 0;
     if !already_visible {
@@ -2230,6 +2378,9 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
 
         if !is_startup {
             let (cx, cy) = centered_origin(ui.win_w, ui.win_h);
+            ui.last_win_x = cx;
+            ui.last_win_y = cy;
+            UI.set(Some(ui));
             SetWindowPos(
                 ui.hwnd_main,
                 null_mut(),
@@ -2354,6 +2505,15 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
         InvalidateRect(btn, null_ptr(), 1);
     }
 
+    sync_backdrop_window(
+        ui.hwnd_glass,
+        ui.hwnd_main,
+        ui.last_win_x,
+        ui.last_win_y,
+        ui.win_w,
+        ui.win_h,
+        true,
+    );
     ShowWindow(ui.hwnd_main, SW_SHOW);
     SetForegroundWindow(ui.hwnd_main);
     match mode {
@@ -2375,6 +2535,7 @@ unsafe fn hide_popup() {
         KillTimer(ui.hwnd_main, TIMER_GIF_FRAME);
         KillTimer(ui.hwnd_main, TIMER_SEARCH_DEBOUNCE);
         KillTimer(ui.hwnd_main, TIMER_PREVIEW_FULL);
+        sync_backdrop_window(ui.hwnd_glass, ui.hwnd_main, 0, 0, 0, 0, false);
         ShowWindow(ui.hwnd_main, SW_HIDE);
     }
 }
