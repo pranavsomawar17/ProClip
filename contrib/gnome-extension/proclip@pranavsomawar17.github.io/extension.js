@@ -343,7 +343,7 @@ async function ipcRequest(payload, localStore = null) {
     return resp;
 }
 
-const THEME_CLASSES = ['theme-kanagawa', 'theme-midnight', 'theme-catppuccin', 'theme-nord', 'theme-light'];
+const THEME_CLASSES = ['theme-kanagawa', 'theme-win-glass', 'theme-midnight', 'theme-catppuccin', 'theme-nord', 'theme-light'];
 const SIZE_CLASSES = ['size-compact', 'size-default', 'size-large'];
 const FONT_CLASSES = ['font-small', 'font-default', 'font-large'];
 const CORNER_CLASSES = ['corners-rounded', 'corners-subtle', 'corners-square'];

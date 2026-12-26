@@ -564,3 +564,101 @@
 .proclip-card.theme-light .proclip-empty-label {
     color: rgba(15, 23, 42, 0.68);
 }
+
+/* ── Theme: Windows Liquid Glass (Liquid Obsidian) ──────────────────── */
+.proclip-card.theme-win-glass {
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(24, 28, 42, 0.90);
+    background-gradient-end: rgba(13, 15, 24, 0.94);
+    color: #ecf1fa;
+    border: 2px solid rgba(122, 168, 248, 0.72);
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.proclip-card.theme-win-glass .proclip-tab-btn {
+    color: #ecf1fa;
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(54, 62, 88, 0.88);
+    background-gradient-end: rgba(34, 39, 58, 0.92);
+    border: 1px solid rgba(120, 138, 178, 0.45);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.proclip-card.theme-win-glass .proclip-tab-btn:hover {
+    background-gradient-start: rgba(70, 80, 112, 0.94);
+    background-gradient-end: rgba(44, 50, 74, 0.96);
+}
+
+.proclip-card.theme-win-glass .proclip-tab-btn.active {
+    background-gradient-direction: vertical;
+    background-gradient-start: #7aa8f8;
+    background-gradient-end: #5282dc;
+    color: #0e121c;
+    border: 1px solid #9dc2ff;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.proclip-card.theme-win-glass .proclip-icon-btn,
+.proclip-card.theme-win-glass .proclip-search-entry,
+.proclip-card.theme-win-glass .proclip-preview-pane,
+.proclip-card.theme-win-glass .proclip-expand-form {
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(34, 39, 56, 0.88);
+    background-gradient-end: rgba(23, 27, 40, 0.92);
+    color: #ecf1fa;
+    border: 1px solid rgba(110, 128, 168, 0.36);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.proclip-card.theme-win-glass .proclip-expand-key,
+.proclip-card.theme-win-glass .proclip-expand-val {
+    background-color: rgba(20, 24, 36, 0.92);
+    color: #ecf1fa;
+    border: 1px solid rgba(122, 168, 248, 0.45);
+}
+
+.proclip-card.theme-win-glass .proclip-row {
+    background-color: rgba(255, 255, 255, 0.035);
+    border-left: 3px solid transparent;
+}
+
+.proclip-card.theme-win-glass .proclip-row:hover {
+    background-color: rgba(122, 168, 248, 0.18);
+}
+
+.proclip-card.theme-win-glass .proclip-row.selected,
+.proclip-card.theme-win-glass .proclip-action-btn.pinned {
+    background-gradient-direction: vertical;
+    background-gradient-start: #7aa8f8;
+    background-gradient-end: #5282dc;
+    color: #0e121c;
+    border-left: 3px solid #dbeafe;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42);
+}
+
+.proclip-card.theme-win-glass .proclip-row-title,
+.proclip-card.theme-win-glass .proclip-preview-text,
+.proclip-card.theme-win-glass .proclip-action-btn {
+    color: #ecf1fa;
+}
+
+.proclip-card.theme-win-glass .proclip-action-btn {
+    background-color: rgba(122, 168, 248, 0.22);
+    border: 1px solid rgba(122, 168, 248, 0.35);
+}
+
+.proclip-card.theme-win-glass .proclip-action-btn:hover {
+    background-color: rgba(122, 168, 248, 0.38);
+}
+
+.proclip-card.theme-win-glass .proclip-row.selected .proclip-row-title,
+.proclip-card.theme-win-glass .proclip-row.selected .proclip-row-sub {
+    color: #0e121c;
+}
+
+.proclip-card.theme-win-glass .proclip-row-sub,
+.proclip-card.theme-win-glass .proclip-preview-meta,
+.proclip-card.theme-win-glass .proclip-footer-hint,
+.proclip-card.theme-win-glass .proclip-empty-label {
+    color: rgba(194, 206, 232, 0.78);
+}

@@ -53,6 +53,7 @@
       <default>'kanagawa'</default>
       <choices>
         <choice value='kanagawa'/>
+        <choice value='win-glass'/>
         <choice value='midnight'/>
         <choice value='catppuccin'/>
         <choice value='nord'/>

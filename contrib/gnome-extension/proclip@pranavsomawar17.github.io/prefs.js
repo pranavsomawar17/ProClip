@@ -125,6 +125,7 @@ export default class ProClipPreferences extends ExtensionPreferences {
             'Color theme',
             'Color palette for the popup window and selection highlight',
             [
+                {value: 'win-glass', label: 'Windows Liquid Glass'},
                 {value: 'kanagawa', label: 'Kanagawa Dark'},
                 {value: 'midnight', label: 'Midnight Blue'},
                 {value: 'catppuccin', label: 'Catppuccin Mocha'},
@@ -171,6 +172,8 @@ export default class ProClipPreferences extends ExtensionPreferences {
                 {value: 'square', label: 'Square'},
             ]
         ));
+
+        this._addWindowsPreviewGroup(appearancePage, settings, signalIds, window);
 
         const visibilityGroup = new Adw.PreferencesGroup({
             title: 'Visibility',
@@ -223,6 +226,551 @@ export default class ProClipPreferences extends ExtensionPreferences {
             signalIds.length = 0;
             return false;
         });
+    }
+
+    _addWindowsPreviewGroup(appearancePage, settings, signalIds, window) {
+        const previewGroup = new Adw.PreferencesGroup({
+            title: 'Windows UI Preview',
+            description: 'Interactive preview of the Windows (proclip-win.exe) Liquid Glass UI and Settings dropdowns. Syncs with Color theme, Text size, and Corners above.',
+        });
+        appearancePage.add(previewGroup);
+
+        const backdropOptions = [
+            {label: 'Liquid Glass (Translucent)', alpha: 0.86},
+            {label: 'Frosted Subtle (Crisp)', alpha: 0.94},
+            {label: 'Solid Matte (Opaque)', alpha: 1.0},
+        ];
+        const backdropModel = Gtk.StringList.new(backdropOptions.map(b => b.label));
+        const backdropRow = new Adw.ComboRow({
+            title: 'Windows Backdrop Preview',
+            subtitle: 'Preview translucent Acrylic/Layered opacity on the Windows popup',
+            model: backdropModel,
+            selected: 0,
+        });
+        previewGroup.add(backdropRow);
+
+        const stage = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            margin_top: 10,
+            css_classes: ['proclip-win-stage'],
+        });
+        previewGroup.add(stage);
+
+        const card = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 10,
+            css_classes: ['proclip-win-card'],
+        });
+        stage.append(card);
+
+        // Top nav tabs + search pill
+        const header = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 6,
+        });
+        card.append(header);
+
+        let activeTab = 'history';
+        let selectedRowIdx = 0;
+
+        const tabButtons = {};
+        for (const [key, label] of [
+            ['history', 'History'],
+            ['pinned', 'Pinned'],
+            ['expand', 'Expand'],
+            ['settings', 'Settings'],
+        ]) {
+            const btn = new Gtk.Button({
+                label,
+                css_classes: ['proclip-win-tab'],
+            });
+            header.append(btn);
+            tabButtons[key] = btn;
+        }
+
+        const searchPill = new Gtk.Label({
+            label: 'Search Clipboard... (Enter = Copy, Ctrl+P = Pin)',
+            xalign: 0,
+            hexpand: true,
+            ellipsize: 3,
+            css_classes: ['proclip-win-input'],
+        });
+        header.append(searchPill);
+
+        const bodyStack = new Gtk.Stack({
+            transition_type: Gtk.StackTransitionType.CROSSFADE,
+            transition_duration: 120,
+        });
+        card.append(bodyStack);
+
+        // ── History / Pinned view ──
+        const mainSplit = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 10,
+        });
+        bodyStack.add_named(mainSplit, 'main');
+
+        const listCard = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 4,
+            width_request: 230,
+            css_classes: ['proclip-win-panel'],
+        });
+        mainSplit.append(listCard);
+
+        const previewCard = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 8,
+            hexpand: true,
+            css_classes: ['proclip-win-panel'],
+        });
+        mainSplit.append(previewCard);
+
+        const previewHead = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
+        });
+        previewCard.append(previewHead);
+
+        const previewMeta = new Gtk.Label({
+            label: 'text/plain;charset=utf-8  •  38 B  •  Copy only',
+            xalign: 0,
+            hexpand: true,
+            ellipsize: 3,
+            css_classes: ['proclip-win-muted'],
+        });
+        previewHead.append(previewMeta);
+
+        const previewPinBtn = new Gtk.Label({
+            label: 'Pin',
+            css_classes: ['proclip-win-pill-accent'],
+        });
+        previewHead.append(previewPinBtn);
+
+        const previewBody = new Gtk.Label({
+            label: 'https://github.com/pranavsomawar17/ProClip',
+            xalign: 0,
+            yalign: 0,
+            wrap: true,
+            vexpand: true,
+            css_classes: ['proclip-win-mono'],
+        });
+        previewCard.append(previewBody);
+
+        const sampleRows = [
+            {
+                text: 'https://github.com/pranavsomawar17/ProClip',
+                meta: 'text/plain;charset=utf-8  •  44 B  •  Copy only',
+                pinned: false,
+                body: 'https://github.com/pranavsomawar17/ProClip',
+            },
+            {
+                text: '[PIN] pranav@example.com',
+                meta: 'text/plain;charset=utf-8  •  18 B  •  Copy only',
+                pinned: true,
+                body: 'pranav@example.com',
+            },
+            {
+                text: '[PIN] ssh-ed25519 AAAA...proclip-demo',
+                meta: 'text/plain;charset=utf-8  •  34 B  •  Copy only',
+                pinned: true,
+                body: 'ssh-ed25519 AAAA...proclip-demo',
+            },
+            {
+                text: 'Screenshot 1920x1080 (PNG)',
+                meta: 'image/png  •  184 KB  •  Copy only',
+                pinned: false,
+                body: '[Liquid Glass Image / GIF Preview]',
+            },
+        ];
+
+        const rowButtons = [];
+        const renderRows = () => {
+            const rows = activeTab === 'pinned' ? sampleRows.filter(r => r.pinned) : sampleRows;
+            if (selectedRowIdx >= rows.length)
+                selectedRowIdx = 0;
+
+            for (let i = 0; i < sampleRows.length; i++) {
+                const btn = rowButtons[i];
+                const item = rows[i];
+                if (!item) {
+                    btn.visible = false;
+                    continue;
+                }
+                btn.visible = true;
+                btn.label = item.text;
+                if (i === selectedRowIdx) {
+                    btn.add_css_class('active');
+                    previewMeta.label = item.meta;
+                    previewBody.label = item.body;
+                    previewPinBtn.label = item.pinned ? 'Pinned' : 'Pin';
+                } else {
+                    btn.remove_css_class('active');
+                }
+                if (item.pinned)
+                    btn.add_css_class('pinned-item');
+                else
+                    btn.remove_css_class('pinned-item');
+            }
+        };
+
+        for (let i = 0; i < sampleRows.length; i++) {
+            const rBtn = new Gtk.Button({
+                label: sampleRows[i].text,
+                css_classes: ['proclip-win-row'],
+            });
+            const child = rBtn.get_child();
+            if (child instanceof Gtk.Label) {
+                child.xalign = 0;
+                child.ellipsize = 3;
+            }
+            rBtn.connect('clicked', () => {
+                selectedRowIdx = i;
+                renderRows();
+            });
+            listCard.append(rBtn);
+            rowButtons.push(rBtn);
+        }
+
+        // ── Expand view ──
+        const expandPage = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 8,
+        });
+        bodyStack.add_named(expandPage, 'expand');
+
+        const expBar = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 6,
+            css_classes: ['proclip-win-panel'],
+        });
+        expandPage.append(expBar);
+
+        expBar.append(new Gtk.Label({
+            label: ';gmail',
+            xalign: 0,
+            width_request: 90,
+            css_classes: ['proclip-win-input'],
+        }));
+        expBar.append(new Gtk.Label({
+            label: '|',
+            css_classes: ['proclip-win-muted'],
+        }));
+        expBar.append(new Gtk.Label({
+            label: 'example@gmail.com',
+            xalign: 0,
+            hexpand: true,
+            css_classes: ['proclip-win-input'],
+        }));
+        expBar.append(new Gtk.Label({
+            label: '+ Add',
+            css_classes: ['proclip-win-pill-accent'],
+        }));
+
+        const expList = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 4,
+            css_classes: ['proclip-win-panel'],
+        });
+        expandPage.append(expList);
+        for (const [idx, line] of [
+            ';gmail   |   example@gmail.com',
+            ';gh      |   https://github.com/pranavsomawar17',
+            ';sig     |   Best regards, Pranav',
+        ].entries()) {
+            const lbl = new Gtk.Label({
+                label: line,
+                xalign: 0,
+                css_classes: idx === 0 ? ['proclip-win-row', 'active'] : ['proclip-win-row'],
+            });
+            expList.append(lbl);
+        }
+
+        // ── Settings view ──
+        const settingsSplit = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 10,
+        });
+        bodyStack.add_named(settingsSplit, 'settings');
+
+        const setLeft = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 6,
+            width_request: 255,
+            css_classes: ['proclip-win-panel'],
+        });
+        settingsSplit.append(setLeft);
+
+        setLeft.append(new Gtk.Label({
+            label: 'Appearance & UI (applies immediately)',
+            xalign: 0,
+            css_classes: ['proclip-win-muted'],
+        }));
+
+        const dropdownValueLabels = {};
+        for (const [key, title, val] of [
+            ['theme', 'Theme', 'Liquid Obsidian'],
+            ['backdrop', 'Backdrop', 'Liquid Glass (Translucent)'],
+            ['font', 'Text Size', 'Default (12pt)'],
+            ['size', 'Window Size', 'Default (900x560)'],
+            ['corners', 'Corners', 'Curved (Rounded)'],
+            ['autostart', 'Auto-Start', 'Start Silently (Fast)'],
+        ]) {
+            const row = new Gtk.Box({
+                orientation: Gtk.Orientation.HORIZONTAL,
+                spacing: 6,
+            });
+            row.append(new Gtk.Label({
+                label: title,
+                xalign: 0,
+                width_request: 82,
+            }));
+            const comboFace = new Gtk.Box({
+                orientation: Gtk.Orientation.HORIZONTAL,
+                spacing: 6,
+                hexpand: true,
+                css_classes: ['proclip-win-combo'],
+            });
+            const vLbl = new Gtk.Label({
+                label: val,
+                xalign: 0,
+                hexpand: true,
+                ellipsize: 3,
+            });
+            comboFace.append(vLbl);
+            comboFace.append(new Gtk.Label({label: '▾'}));
+            row.append(comboFace);
+            setLeft.append(row);
+            dropdownValueLabels[key] = vLbl;
+        }
+
+        const setRight = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 6,
+            hexpand: true,
+            css_classes: ['proclip-win-panel'],
+        });
+        settingsSplit.append(setRight);
+        setRight.append(new Gtk.Label({
+            label: 'Help & Shortcuts',
+            xalign: 0,
+            css_classes: ['proclip-win-title'],
+        }));
+        setRight.append(new Gtk.Label({
+            label: '• Win + J         : Open Clipboard History\n• Win + Alt + J   : Open Pinned Snippets\n• Expand          : ;key auto-pastes (Ctrl+V)\n• Auto-Start      : HKCU\\Run --background',
+            xalign: 0,
+            yalign: 0,
+            wrap: true,
+            css_classes: ['proclip-win-mono'],
+        }));
+
+        const footerHint = new Gtk.Label({
+            label: 'Enter / DblClick: Copy (;expand auto-pastes)  •  Ctrl+P: Pin  •  Esc: Close',
+            xalign: 0,
+            ellipsize: 3,
+            css_classes: ['proclip-win-muted'],
+        });
+        card.append(footerHint);
+
+        const switchPreviewTab = tab => {
+            activeTab = tab;
+            for (const [k, btn] of Object.entries(tabButtons)) {
+                if (k === tab)
+                    btn.add_css_class('active');
+                else
+                    btn.remove_css_class('active');
+            }
+            if (tab === 'history' || tab === 'pinned') {
+                bodyStack.set_visible_child_name('main');
+                searchPill.visible = true;
+                searchPill.label = tab === 'pinned'
+                    ? 'Search pinned snippets... (Enter = Copy)'
+                    : 'Search Clipboard... (Enter = Copy, Ctrl+P = Pin)';
+                renderRows();
+            } else if (tab === 'expand') {
+                bodyStack.set_visible_child_name('expand');
+                searchPill.visible = false;
+            } else {
+                bodyStack.set_visible_child_name('settings');
+                searchPill.visible = false;
+            }
+        };
+
+        for (const [k, btn] of Object.entries(tabButtons))
+            btn.connect('clicked', () => switchPreviewTab(k));
+
+        const cssProvider = new Gtk.CssProvider();
+        const display = Gdk.Display.get_default();
+        if (display)
+            Gtk.StyleContext.add_provider_for_display(display, cssProvider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+        const palMap = {
+            'win-glass': {
+                name: 'Liquid Obsidian',
+                bgTop: [24, 28, 42], bgBot: [13, 15, 24],
+                panel: [33, 38, 54], input: [24, 28, 40], btn: [42, 47, 66],
+                border: '#7aa8f8', accentTop: '#7aa8f8', accentBot: '#5282dc',
+                fg: '#ecf1fa', darkFg: '#0e121c', muted: '#9aa6c2', gold: '#f4d080',
+                rim: 'rgba(255,255,255,0.22)',
+            },
+            kanagawa: {
+                name: 'Kanagawa Dark',
+                bgTop: [31, 31, 40], bgBot: [20, 20, 28],
+                panel: [42, 42, 55], input: [36, 36, 48], btn: [52, 54, 72],
+                border: '#7e9cd8', accentTop: '#7e9cd8', accentBot: '#5c7cb8',
+                fg: '#dcd7ba', darkFg: '#181822', muted: '#9399b2', gold: '#e6c384',
+                rim: 'rgba(255,255,255,0.18)',
+            },
+            midnight: {
+                name: 'Midnight Blue',
+                bgTop: [15, 23, 42], bgBot: [10, 15, 30],
+                panel: [30, 41, 59], input: [22, 32, 50], btn: [51, 65, 85],
+                border: '#38bdf8', accentTop: '#38bdf8', accentBot: '#0284c7',
+                fg: '#e2e8f0', darkFg: '#0f172a', muted: '#94a3b8', gold: '#facc15',
+                rim: 'rgba(255,255,255,0.20)',
+            },
+            catppuccin: {
+                name: 'Catppuccin Mocha',
+                bgTop: [30, 30, 46], bgBot: [20, 20, 34],
+                panel: [49, 50, 68], input: [36, 39, 58], btn: [69, 71, 90],
+                border: '#b4befe', accentTop: '#b4befe', accentBot: '#8996dc',
+                fg: '#cdd6f4', darkFg: '#181825', muted: '#a6adc8', gold: '#f9e2af',
+                rim: 'rgba(255,255,255,0.18)',
+            },
+            nord: {
+                name: 'Nord Slate',
+                bgTop: [46, 52, 64], bgBot: [34, 39, 50],
+                panel: [59, 66, 82], input: [52, 58, 72], btn: [67, 76, 94],
+                border: '#88c0d0', accentTop: '#88c0d0', accentBot: '#6199aa',
+                fg: '#eceff4', darkFg: '#242933', muted: '#a3aec0', gold: '#ebcb8b',
+                rim: 'rgba(255,255,255,0.18)',
+            },
+            light: {
+                name: 'Light Clean',
+                bgTop: [244, 246, 250], bgBot: [228, 234, 244],
+                panel: [255, 255, 255], input: [235, 239, 246], btn: [226, 232, 242],
+                border: '#3b82f6', accentTop: '#3b82f6', accentBot: '#2563eb',
+                fg: '#181e2a', darkFg: '#ffffff', muted: '#646e82', gold: '#b4640a',
+                rim: 'rgba(255,255,255,0.85)',
+            },
+        };
+
+        const updatePreviewStyle = () => {
+            const themeKey = settings.get_string('theme-preset');
+            const cornerKey = settings.get_string('corner-style');
+            const fontKey = settings.get_string('font-size');
+            const p = palMap[themeKey] || palMap['win-glass'];
+            const backdrop = backdropOptions[backdropRow.get_selected()] || backdropOptions[0];
+            const alpha = backdrop.alpha;
+
+            const rOuter = cornerKey === 'square' ? 3 : cornerKey === 'subtle' ? 9 : 16;
+            const rInner = cornerKey === 'square' ? 2 : cornerKey === 'subtle' ? 7 : 12;
+            const fontPx = fontKey === 'small' ? 11 : fontKey === 'large' ? 14 : 12;
+
+            dropdownValueLabels.theme.label = p.name;
+            dropdownValueLabels.backdrop.label = backdrop.label;
+            dropdownValueLabels.font.label = fontKey === 'small' ? 'Compact (11pt)' : fontKey === 'large' ? 'Large (14pt)' : 'Default (12pt)';
+            dropdownValueLabels.corners.label = cornerKey === 'square' ? 'Square (Sharp)' : 'Curved (Rounded)';
+
+            const rgba = (arr, a) => `rgba(${arr[0]}, ${arr[1]}, ${arr[2]}, ${a})`;
+            const panelAlpha = Math.min(1.0, alpha + 0.04);
+
+            const css = `
+                .proclip-win-stage {
+                    border-radius: 14px;
+                    padding: 16px;
+                    background: linear-gradient(135deg, #2b3a67 0%, #492857 48%, #1d4e5f 100%);
+                }
+                .proclip-win-card {
+                    border-radius: ${rOuter}px;
+                    padding: 14px;
+                    background: linear-gradient(180deg, ${rgba(p.bgTop, alpha)} 0%, ${rgba(p.bgBot, alpha)} 100%);
+                    border: 2px solid ${p.border};
+                    color: ${p.fg};
+                    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.50), inset 0 1px 0 ${p.rim};
+                    font-size: ${fontPx}px;
+                }
+                .proclip-win-panel {
+                    border-radius: ${rInner}px;
+                    padding: 10px;
+                    background: ${rgba(p.panel, panelAlpha)};
+                    border: 1px solid rgba(130, 148, 184, 0.32);
+                    box-shadow: inset 0 1px 0 ${p.rim};
+                }
+                .proclip-win-input, .proclip-win-combo {
+                    border-radius: ${Math.max(2, rInner - 2)}px;
+                    padding: 5px 9px;
+                    background: ${rgba(p.input, 0.94)};
+                    border: 1px solid rgba(130, 148, 184, 0.40);
+                    color: ${p.fg};
+                    box-shadow: inset 0 1px 0 ${p.rim};
+                }
+                .proclip-win-tab {
+                    border-radius: ${Math.max(2, rInner - 1)}px;
+                    padding: 5px 11px;
+                    font-weight: bold;
+                    background: ${rgba(p.btn, 0.92)};
+                    color: ${p.fg};
+                    border: 1px solid rgba(130, 148, 184, 0.35);
+                    box-shadow: inset 0 1px 0 ${p.rim};
+                }
+                .proclip-win-tab.active, .proclip-win-pill-accent {
+                    border-radius: ${Math.max(2, rInner - 1)}px;
+                    padding: 5px 11px;
+                    font-weight: bold;
+                    background: linear-gradient(180deg, ${p.accentTop} 0%, ${p.accentBot} 100%);
+                    color: ${p.darkFg};
+                    border: 1px solid ${p.border};
+                    box-shadow: inset 0 1px 0 rgba(255,255,255,0.45);
+                }
+                .proclip-win-row {
+                    border-radius: ${Math.max(2, rInner - 3)}px;
+                    padding: 6px 9px;
+                    background: transparent;
+                    color: ${p.fg};
+                    border: none;
+                    box-shadow: none;
+                }
+                .proclip-win-row.pinned-item {
+                    color: ${p.gold};
+                }
+                .proclip-win-row.active {
+                    background: linear-gradient(180deg, ${p.accentTop} 0%, ${p.accentBot} 100%);
+                    color: ${p.darkFg};
+                    font-weight: bold;
+                    box-shadow: inset 0 1px 0 rgba(255,255,255,0.40);
+                }
+                .proclip-win-muted {
+                    font-size: ${Math.max(10, fontPx - 1)}px;
+                    color: ${p.muted};
+                }
+                .proclip-win-title {
+                    font-weight: bold;
+                    font-size: ${fontPx + 1}px;
+                    color: ${p.fg};
+                }
+                .proclip-win-mono {
+                    font-family: monospace;
+                    font-size: ${fontPx}px;
+                    color: ${p.fg};
+                }
+            `;
+            cssProvider.load_from_string(css, -1);
+        };
+
+        for (const k of ['theme-preset', 'corner-style', 'font-size']) {
+            signalIds.push(settings.connect(`changed::${k}`, updatePreviewStyle));
+        }
+        backdropRow.connect('notify::selected', updatePreviewStyle);
+
+        window.connect('close-request', () => {
+            if (display)
+                Gtk.StyleContext.remove_provider_for_display(display, cssProvider);
+            return false;
+        });
+
+        switchPreviewTab('history');
+        updatePreviewStyle();
     }
 
     _makeChoiceRow(settings, signalIds, key, title, subtitle, options) {
