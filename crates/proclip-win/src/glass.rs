@@ -73,6 +73,41 @@ pub unsafe fn fill_vertical_gradient(hdc: HDC, rc: &RECT, top: DWORD, bot: DWORD
     );
 }
 
+/// Draws a clean flat rounded/square surface without glass sheen or gradient gloss.
+pub unsafe fn draw_flat_surface(
+    hdc: HDC,
+    rc: &RECT,
+    radius: i32,
+    brush_base: HBRUSH,
+    pen_border: HPEN,
+) {
+    let old_b = SelectObject(hdc, brush_base);
+    let old_p = SelectObject(hdc, pen_border);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius.max(1), radius.max(1));
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+}
+
+/// Dispatches between Liquid Glass gradient/rim styling and clean flat matte surface styling.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_surface(
+    hdc: HDC,
+    rc: &RECT,
+    radius: i32,
+    glass_style: bool,
+    brush_base: HBRUSH,
+    pen_border: HPEN,
+    top_tint: DWORD,
+    bot_tint: DWORD,
+    brush_sheen: HBRUSH,
+) {
+    if glass_style {
+        draw_glass_surface(hdc, rc, radius, brush_base, pen_border, top_tint, bot_tint, brush_sheen);
+    } else {
+        draw_flat_surface(hdc, rc, radius, brush_base, pen_border);
+    }
+}
+
 /// Draws a rounded Liquid Glass card/pill with subtle vertical glass gradient and a 1px specular top rim.
 pub unsafe fn draw_glass_surface(
     hdc: HDC,

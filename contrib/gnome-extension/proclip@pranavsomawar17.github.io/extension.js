@@ -1,4 +1,6 @@
 import Clutter from 'gi://Clutter';
+import Cogl from 'gi://Cogl';
+import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
@@ -122,6 +124,15 @@ function writeAllAsync(outStream, bytes) {
         };
         writeNext();
     });
+}
+
+function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024)
+        return `${n} B`;
+    if (n < 1024 * 1024)
+        return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function getSocketPath() {
@@ -402,6 +413,7 @@ class ProClipOverlay extends St.Widget {
             'changed::font-size',
             'changed::corner-style',
             'changed::backdrop-dim',
+            'changed::enable-glass',
             'changed::glass-opacity',
             'changed::corner-radius',
             'changed::popup-width',
@@ -448,13 +460,18 @@ class ProClipOverlay extends St.Widget {
         const font = this._settings.get_string('font-size');
         const corners = this._settings.get_string('corner-style');
         const dim = this._settings.get_boolean('backdrop-dim');
+        const useGlass = theme === 'win-glass' || this._settings.get_boolean('enable-glass');
 
-        const glassOpacity = Math.max(0.35, Math.min(1.0, this._settings.get_int('glass-opacity') / 100));
+        const glassOpacity = useGlass
+            ? Math.max(0.35, Math.min(1.0, this._settings.get_int('glass-opacity') / 100))
+            : 1.0;
         const cornerRadius = this._settings.get_int('corner-radius');
         const listWidth = this._settings.get_int('list-width');
         const fontPx = this._settings.get_int('font-size-px');
         const borderWidth = this._settings.get_int('border-width');
-        const borderOpacity = Math.max(0.0, Math.min(1.0, this._settings.get_int('border-opacity') / 100));
+        const borderOpacity = useGlass
+            ? Math.max(0.0, Math.min(1.0, this._settings.get_int('border-opacity') / 100))
+            : 0.90;
         const dimOpacity = dim ? Math.max(0.0, Math.min(0.8, this._settings.get_int('backdrop-dim-opacity') / 100)) : 0;
         const showBrand = this._settings.get_boolean('show-brand-title');
         const showLines = this._settings.get_boolean('show-line-numbers');
@@ -469,7 +486,7 @@ class ProClipOverlay extends St.Widget {
             setStyleClass(this._card, cls, cls === `corners-${corners}`);
         setStyleClass(this, 'no-dim', !dim);
 
-        const rgbSpec = THEME_RGB[theme] || THEME_RGB['win-glass'];
+        const rgbSpec = THEME_RGB[theme] || THEME_RGB.kanagawa;
         const [br, bg, bb] = rgbSpec.bg;
         const [rr, rg, rb] = rgbSpec.border;
 
@@ -528,7 +545,7 @@ class ProClipOverlay extends St.Widget {
             y_align: Clutter.ActorAlign.CENTER,
         });
         this._brandBox.add_child(new St.Icon({
-            icon_name: 'edit-copy-symbolic',
+            icon_name: 'edit-paste-symbolic',
             icon_size: 16,
             style_class: 'proclip-brand-icon',
         }));
@@ -736,12 +753,23 @@ class ProClipOverlay extends St.Widget {
         this._previewLabel.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
         this._previewContent.add_child(this._previewLabel);
 
-        this._previewImage = new St.Icon({
-            icon_size: 220,
-            visible: false,
-            x_align: Clutter.ActorAlign.CENTER,
+        this._previewImageActor = new Clutter.Actor({
+            x_expand: true,
+            y_expand: true,
+            x_align: Clutter.ActorAlign.FILL,
+            y_align: Clutter.ActorAlign.FILL,
+            content_gravity: Clutter.ContentGravity.RESIZE_ASPECT,
         });
-        this._previewContent.add_child(this._previewImage);
+        this._previewImageWrap = new St.Bin({
+            style_class: 'proclip-preview-image-wrap',
+            x_expand: true,
+            y_expand: true,
+            x_align: Clutter.ActorAlign.FILL,
+            y_align: Clutter.ActorAlign.FILL,
+            visible: false,
+            child: this._previewImageActor,
+        });
+        this._previewCodeBox.add_child(this._previewImageWrap);
 
         // Expand Page
         this._expandBody = new St.BoxLayout({
@@ -805,7 +833,7 @@ class ProClipOverlay extends St.Widget {
 
         // Footer hint
         this._footerHint = new St.Label({
-            text: '↑/↓: Select  •  Enter: Copy (;key auto-pastes)  •  Ctrl+P: Pin  •  Ctrl+E: Expand  •  Esc: Close',
+            text: '↑/↓: Select  •  Enter: Copy (;key auto-pastes)  •  Right-click / Del: Delete  •  Ctrl+P: Pin  •  Esc: Close',
             style_class: 'proclip-footer-hint',
         });
         this._card.add_child(this._footerHint);
@@ -917,8 +945,8 @@ class ProClipOverlay extends St.Widget {
         this._expandBody.visible = isExpand;
 
         this._footerHint.text = isExpand
-            ? 'Click: Auto-Paste snippet  •  Trash: Remove  •  Esc: Close'
-            : '↑/↓: Select  •  Enter: Copy (;key auto-pastes)  •  Ctrl+P: Pin  •  Ctrl+E: Expand  •  Esc: Close';
+            ? 'Click: Auto-Paste snippet  •  Right-click / Trash: Remove  •  Esc: Close'
+            : '↑/↓: Select  •  Enter: Copy (;key auto-pastes)  •  Right-click / Del: Delete  •  Ctrl+P: Pin  •  Esc: Close';
 
         if (isExpand) {
             this._refreshExpansions();
@@ -1050,10 +1078,21 @@ class ProClipOverlay extends St.Widget {
             });
 
             const hbox = new St.BoxLayout({x_expand: true, style: 'spacing: 8px;'});
-            if (item.thumb_path && GLib.file_test(item.thumb_path, GLib.FileTest.EXISTS)) {
+            const isMedia = item.kind === 'image' || item.kind === 'gif';
+            const thumbFile = [item.thumb_path, item.blob_path].find(
+                p => p && GLib.file_test(p, GLib.FileTest.EXISTS)
+            );
+            if (thumbFile) {
                 hbox.add_child(new St.Icon({
-                    gicon: new Gio.FileIcon({file: Gio.File.new_for_path(item.thumb_path)}),
-                    icon_size: 26,
+                    gicon: new Gio.FileIcon({file: Gio.File.new_for_path(thumbFile)}),
+                    icon_size: 28,
+                    style_class: 'proclip-row-thumb',
+                }));
+            } else if (isMedia) {
+                hbox.add_child(new St.Icon({
+                    icon_name: 'image-x-generic-symbolic',
+                    icon_size: 24,
+                    style_class: 'proclip-row-thumb',
                 }));
             }
 
@@ -1097,6 +1136,14 @@ class ProClipOverlay extends St.Widget {
                     this._selectIndex(idx);
                 return Clutter.EVENT_PROPAGATE;
             });
+            row.connect('button-press-event', (_actor, event) => {
+                if (event.get_button() === 3) {
+                    this._selectIndex(idx);
+                    this._deleteAtIndex(idx);
+                    return Clutter.EVENT_STOP;
+                }
+                return Clutter.EVENT_PROPAGATE;
+            });
             row.connect('clicked', () => {
                 this._selectedIndex = idx;
                 this._activateSelected();
@@ -1132,13 +1179,16 @@ class ProClipOverlay extends St.Widget {
             this._copyBtn.visible = false;
             this._pinBtn.visible = false;
             this._delBtn.visible = false;
-            this._previewImage.visible = false;
+            this._previewImageWrap.visible = false;
+            this._previewScroll.visible = true;
             this._previewLabel.visible = true;
             this._previewLabel.text = '';
+            this._previewLineNums.visible = false;
             return;
         }
 
         const isExp = Boolean(item.is_expansion);
+        const isImg = !isExp && (item.kind === 'image' || item.kind === 'gif');
         this._copyBtn.visible = true;
         this._copyBtn.label = isExp ? '⚡ Paste' : '📋 Copy';
         this._pinBtn.visible = !isExp;
@@ -1149,12 +1199,13 @@ class ProClipOverlay extends St.Widget {
         const rel = formatRelativeTime(item.last_used_at);
         const mime = item.mime_type || 'text/plain';
         const size = item.byte_size ?? 0;
-        this._previewMeta.text = isExp
-            ? `⚡ Auto-Paste · ${item.trigger}`
-            : `${mime}  •  ${size} B  •  ${rel}`;
+        const sizeStr = formatBytes(size);
 
         const setPreviewText = text => {
             const safe = text || '';
+            this._previewImageWrap.visible = false;
+            this._previewScroll.visible = true;
+            this._previewLabel.visible = true;
             this._previewLabel.text = safe;
             const lines = safe.split('\n');
             const lineCount = lines.length;
@@ -1165,14 +1216,68 @@ class ProClipOverlay extends St.Widget {
             this._previewLineNums.visible = this._settings.get_boolean('show-line-numbers');
             if (!isExp) {
                 const suffix = lineCount === 1 ? '1 line' : `${lineCount} lines`;
-                this._previewMeta.text = `${mime}  •  ${size} B  •  ${suffix}  •  ${rel}`;
+                this._previewMeta.text = `${mime}  •  ${sizeStr}  •  ${suffix}  •  ${rel}`;
             }
         };
 
-        // Show immediate preview text while fetching full entry from IPC
-        this._previewImage.visible = false;
-        this._previewLabel.visible = true;
-        setPreviewText(item.text_content || item.preview || '');
+        const setPreviewImage = imgPath => {
+            this._previewScroll.visible = false;
+            this._previewLabel.visible = false;
+            this._previewLineNums.visible = false;
+            this._previewImageWrap.visible = true;
+            let metaText = `${mime}  •  ${sizeStr}  •  ${rel}`;
+            try {
+                const [, rawW, rawH] = GdkPixbuf.Pixbuf.get_file_info(imgPath);
+                if (rawW > 0 && rawH > 0)
+                    metaText = `${mime}  •  ${rawW}×${rawH}  •  ${sizeStr}  •  ${rel}`;
+                const targetMax = Math.min(Math.max(rawW || 1200, rawH || 1200, 120), 1400);
+                const pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(imgPath, targetMax, targetMax, true);
+                const coglContext = global.stage.context.get_backend().get_cogl_context();
+                const content = St.ImageContent.new_with_preferred_size(pixbuf.width, pixbuf.height);
+                content.set_bytes(
+                    coglContext,
+                    pixbuf.read_pixel_bytes(),
+                    pixbuf.get_has_alpha() ? Cogl.PixelFormat.RGBA_8888 : Cogl.PixelFormat.RGB_888,
+                    pixbuf.width,
+                    pixbuf.height,
+                    pixbuf.rowstride
+                );
+                this._previewImageActor.content = content;
+                if (this._previewImageWrap.get_child() !== this._previewImageActor)
+                    this._previewImageWrap.set_child(this._previewImageActor);
+            } catch (_e) {
+                const cache = St.TextureCache.get_default();
+                const scaleFactor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                const resourceScale = this._previewImageWrap.get_resource_scale();
+                const tex = cache.load_file_async(
+                    Gio.File.new_for_path(imgPath),
+                    -1,
+                    -1,
+                    scaleFactor,
+                    resourceScale
+                );
+                this._previewImageWrap.set_child(tex);
+            }
+            this._previewMeta.text = metaText;
+        };
+
+        this._previewMeta.text = isExp
+            ? `⚡ Auto-Paste · ${item.trigger}`
+            : `${mime}  •  ${sizeStr}  •  ${rel}`;
+
+        if (isImg) {
+            const quickImg = [item.blob_path, item.thumb_path].find(
+                p => p && GLib.file_test(p, GLib.FileTest.EXISTS)
+            );
+            if (quickImg)
+                setPreviewImage(quickImg);
+            else {
+                this._previewScroll.visible = false;
+                this._previewImageWrap.visible = true;
+            }
+        } else {
+            setPreviewText(item.text_content || item.preview || '');
+        }
 
         let resolved = item;
         if (item.id > 0 && item.text_content === undefined && !item.blob_path) {
@@ -1194,17 +1299,15 @@ class ProClipOverlay extends St.Widget {
                 return;
         }
 
-        if ((resolved.kind === 'image' || resolved.kind === 'gif') &&
-            resolved.blob_path && GLib.file_test(resolved.blob_path, GLib.FileTest.EXISTS)) {
-            this._previewImage.gicon = new Gio.FileIcon({
-                file: Gio.File.new_for_path(resolved.blob_path),
-            });
-            this._previewImage.visible = true;
-            this._previewLabel.visible = false;
-            this._previewLineNums.visible = false;
+        if (resolved.kind === 'image' || resolved.kind === 'gif') {
+            const imgPath = [resolved.blob_path, resolved.thumb_path].find(
+                p => p && GLib.file_test(p, GLib.FileTest.EXISTS)
+            );
+            if (imgPath)
+                setPreviewImage(imgPath);
+            else
+                setPreviewText('[Image file unavailable]');
         } else {
-            this._previewImage.visible = false;
-            this._previewLabel.visible = true;
             setPreviewText(resolved.text_content || item.preview || '');
         }
     }
@@ -1237,12 +1340,20 @@ class ProClipOverlay extends St.Widget {
     }
 
     async _deleteSelected() {
-        const item = this._entries[this._selectedIndex];
-        if (!item || item.is_expansion)
+        await this._deleteAtIndex(this._selectedIndex);
+    }
+
+    async _deleteAtIndex(idx) {
+        const item = this._entries[idx];
+        if (!item)
             return;
-        await this._ipc({cmd: 'delete', id: item.id});
-        this._entryCache.delete(item.id);
-        await this._refreshEntries(this._selectedIndex);
+        if (item.is_expansion) {
+            await this._ipc({cmd: 'expand_remove', trigger: item.trigger});
+        } else {
+            await this._ipc({cmd: 'delete', id: item.id});
+            this._entryCache.delete(item.id);
+        }
+        await this._refreshEntries(idx);
         if (this.visible && this._viewMode !== 'expand')
             this._searchEntry.grab_key_focus();
     }
@@ -1276,6 +1387,17 @@ class ProClipOverlay extends St.Widget {
                     style_class: 'proclip-row-title',
                 }),
             });
+            const delExpansion = async () => {
+                await this._ipc({cmd: 'expand_remove', trigger: exp.trigger});
+                this._refreshExpansions();
+            };
+            btn.connect('button-press-event', (_actor, event) => {
+                if (event.get_button() === 3) {
+                    delExpansion();
+                    return Clutter.EVENT_STOP;
+                }
+                return Clutter.EVENT_PROPAGATE;
+            });
             btn.connect('clicked', () => {
                 this.close();
                 this._onTriggerExpansion(exp);
@@ -1286,10 +1408,7 @@ class ProClipOverlay extends St.Widget {
                 style_class: 'proclip-action-btn',
                 child: new St.Icon({icon_name: 'user-trash-symbolic', icon_size: 14}),
             });
-            delBtn.connect('clicked', async () => {
-                await this._ipc({cmd: 'expand_remove', trigger: exp.trigger});
-                this._refreshExpansions();
-            });
+            delBtn.connect('clicked', delExpansion);
             row.add_child(delBtn);
 
             this._expListBox.add_child(row);

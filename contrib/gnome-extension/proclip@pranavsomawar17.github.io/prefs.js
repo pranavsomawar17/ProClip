@@ -75,11 +75,30 @@ export default class ProClipPreferences extends ExtensionPreferences {
         settings.bind('capture-images', captureImagesRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         behaviorGroup.add(captureImagesRow);
 
+        const visibilityGroup = new Adw.PreferencesGroup({
+            title: 'Desktop Integration',
+        });
+        page.add(visibilityGroup);
+
+        const showIndicatorRow = new Adw.SwitchRow({
+            title: 'Show top bar icon',
+            subtitle: 'Display the ProClip clipboard button in the GNOME top panel',
+        });
+        settings.bind('show-indicator', showIndicatorRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        visibilityGroup.add(showIndicatorRow);
+
+        // ── Page 2: Shortcuts ───────────────────────────────────────────
+        const shortcutsPage = new Adw.PreferencesPage({
+            title: 'Shortcuts',
+            icon_name: 'input-keyboard-symbolic',
+        });
+        window.add(shortcutsPage);
+
         const shortcutsGroup = new Adw.PreferencesGroup({
-            title: 'Keyboard Shortcuts',
+            title: 'Global Keybindings',
             description: 'Click a row to press a new shortcut. If using Super+V, disable GNOME\'s built-in "Show the notification list" shortcut in Settings → Keyboard.',
         });
-        page.add(shortcutsGroup);
+        shortcutsPage.add(shortcutsGroup);
 
         shortcutsGroup.add(this._makeShortcutRow(
             window,
@@ -106,7 +125,7 @@ export default class ProClipPreferences extends ExtensionPreferences {
             'Toggle the ProClip text expansion editor'
         ));
 
-        // ── Page 2: Appearance ──────────────────────────────────────────
+        // ── Page 3: Appearance ──────────────────────────────────────────
         const appearancePage = new Adw.PreferencesPage({
             title: 'Appearance',
             icon_name: 'preferences-desktop-theme-symbolic',
@@ -114,8 +133,8 @@ export default class ProClipPreferences extends ExtensionPreferences {
         window.add(appearancePage);
 
         const lookGroup = new Adw.PreferencesGroup({
-            title: 'Look & Feel',
-            description: 'Theme preset and quick presets (fine-tune exact pixels and opacity below).',
+            title: 'Theme & Surface',
+            description: 'Pick a color palette. Translucent glass styling is optional and disabled by default on clean solid themes.',
         });
         appearancePage.add(lookGroup);
 
@@ -126,8 +145,8 @@ export default class ProClipPreferences extends ExtensionPreferences {
             'Color theme',
             'Color palette for the popup window and selection highlight',
             [
-                {value: 'win-glass', label: 'Windows Liquid Glass'},
                 {value: 'kanagawa', label: 'Kanagawa Dark'},
+                {value: 'win-glass', label: 'Liquid Glass (Obsidian)'},
                 {value: 'midnight', label: 'Midnight Blue'},
                 {value: 'catppuccin', label: 'Catppuccin Mocha'},
                 {value: 'nord', label: 'Nord Slate'},
@@ -135,12 +154,60 @@ export default class ProClipPreferences extends ExtensionPreferences {
             ]
         ));
 
-        lookGroup.add(this._makeChoiceRow(
+        const enableGlassRow = new Adw.SwitchRow({
+            title: 'Enable translucent glass effect',
+            subtitle: 'Use frosted opacity & rim highlights on non-glass themes (Liquid Glass theme always uses it)',
+        });
+        settings.bind('enable-glass', enableGlassRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        lookGroup.add(enableGlassRow);
+
+        const backdropDimRow = new Adw.SwitchRow({
+            title: 'Dim background behind popup',
+            subtitle: 'Darken the desktop around the centered ProClip popup',
+        });
+        settings.bind('backdrop-dim', backdropDimRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        lookGroup.add(backdropDimRow);
+
+        this._addWindowsPreviewGroup(appearancePage, settings, signalIds, window);
+
+        const elementsGroup = new Adw.PreferencesGroup({
+            title: 'Display Elements',
+        });
+        appearancePage.add(elementsGroup);
+
+        const showBrandRow = new Adw.SwitchRow({
+            title: 'Show ProClip header title',
+            subtitle: 'Display the ProClip icon and title on the left of the header bar',
+        });
+        settings.bind('show-brand-title', showBrandRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        elementsGroup.add(showBrandRow);
+
+        const showLineNumsRow = new Adw.SwitchRow({
+            title: 'Show code line numbers',
+            subtitle: 'Display numbered lines beside multi-line text in the preview pane',
+        });
+        settings.bind('show-line-numbers', showLineNumsRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        elementsGroup.add(showLineNumsRow);
+
+        // ── Page 4: Layout & Style ──────────────────────────────────────
+        const layoutPage = new Adw.PreferencesPage({
+            title: 'Layout & Style',
+            icon_name: 'view-grid-symbolic',
+        });
+        window.add(layoutPage);
+
+        const sizeGroup = new Adw.PreferencesGroup({
+            title: 'Window Size & Typography',
+            description: 'Use a quick preset or set exact pixel dimensions below.',
+        });
+        layoutPage.add(sizeGroup);
+
+        sizeGroup.add(this._makeChoiceRow(
             settings,
             signalIds,
             'popup-size',
             'Size preset',
-            'Quick window dimension presets (overrides width/height below when changed)',
+            'Quick popup window presets',
             [
                 {value: 'compact', label: 'Compact (680 × 420)'},
                 {value: 'default', label: 'Default (900 × 540)'},
@@ -163,33 +230,51 @@ export default class ProClipPreferences extends ExtensionPreferences {
             }
         ));
 
-        lookGroup.add(this._makeChoiceRow(
-            settings,
-            signalIds,
-            'corner-style',
-            'Corner preset',
-            'Quick border-radius presets (or dial exact pixel radius below)',
-            [
-                {value: 'rounded', label: 'Curved Liquid Glass (18 px)'},
-                {value: 'subtle', label: 'Subtle (8 px)'},
-                {value: 'square', label: 'Square (0 px)'},
-            ],
-            val => {
-                if (val === 'square')
-                    settings.set_int('corner-radius', 0);
-                else if (val === 'subtle')
-                    settings.set_int('corner-radius', 8);
-                else
-                    settings.set_int('corner-radius', 18);
-            }
-        ));
+        const popupWidthRow = new Adw.SpinRow({
+            title: 'Popup width (px)',
+            subtitle: 'Total width of the centered ProClip overlay (560–1360 px)',
+            adjustment: new Gtk.Adjustment({
+                lower: 560,
+                upper: 1360,
+                step_increment: 20,
+                value: settings.get_int('popup-width'),
+            }),
+        });
+        settings.bind('popup-width', popupWidthRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        sizeGroup.add(popupWidthRow);
 
-        lookGroup.add(this._makeChoiceRow(
+        const popupHeightRow = new Adw.SpinRow({
+            title: 'Popup height (px)',
+            subtitle: 'Total height of the centered ProClip overlay (340–900 px)',
+            adjustment: new Gtk.Adjustment({
+                lower: 340,
+                upper: 900,
+                step_increment: 20,
+                value: settings.get_int('popup-height'),
+            }),
+        });
+        settings.bind('popup-height', popupHeightRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        sizeGroup.add(popupHeightRow);
+
+        const listWidthRow = new Adw.SpinRow({
+            title: 'List column width (px)',
+            subtitle: 'Width of the left clipboard history column (220–560 px)',
+            adjustment: new Gtk.Adjustment({
+                lower: 220,
+                upper: 560,
+                step_increment: 10,
+                value: settings.get_int('list-width'),
+            }),
+        });
+        settings.bind('list-width', listWidthRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        sizeGroup.add(listWidthRow);
+
+        sizeGroup.add(this._makeChoiceRow(
             settings,
             signalIds,
             'font-size',
             'Text preset',
-            'Quick typography size presets (or set exact px below)',
+            'Quick font size presets',
             [
                 {value: 'small', label: 'Small (11 px)'},
                 {value: 'default', label: 'Default (13 px)'},
@@ -205,29 +290,60 @@ export default class ProClipPreferences extends ExtensionPreferences {
             }
         ));
 
-        this._addWindowsPreviewGroup(appearancePage, settings, signalIds, window);
-
-        const glassGroup = new Adw.PreferencesGroup({
-            title: 'Liquid Glass & Transparency',
-            description: 'Control glass surface opacity, frosted rim highlight, and background dim.',
+        const fontSizePxRow = new Adw.SpinRow({
+            title: 'Text size (px)',
+            subtitle: 'Exact font size for list entries and preview text (10–20 px)',
+            adjustment: new Gtk.Adjustment({
+                lower: 10,
+                upper: 20,
+                step_increment: 1,
+                value: settings.get_int('font-size-px'),
+            }),
         });
-        appearancePage.add(glassGroup);
+        settings.bind('font-size-px', fontSizePxRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        sizeGroup.add(fontSizePxRow);
 
-        glassGroup.add(this._makeScaleRow(
+        const cornersGroup = new Adw.PreferencesGroup({
+            title: 'Corners & Borders',
+        });
+        layoutPage.add(cornersGroup);
+
+        cornersGroup.add(this._makeChoiceRow(
             settings,
             signalIds,
-            'glass-opacity',
-            'Glass opacity',
-            'Surface opacity of the Liquid Glass card (35% airy glass to 100% solid matte)',
-            35,
-            100,
+            'corner-style',
+            'Corner preset',
+            'Quick border radius presets',
+            [
+                {value: 'rounded', label: 'Rounded (18 px)'},
+                {value: 'subtle', label: 'Subtle (8 px)'},
+                {value: 'square', label: 'Square (0 px)'},
+            ],
+            val => {
+                if (val === 'square')
+                    settings.set_int('corner-radius', 0);
+                else if (val === 'subtle')
+                    settings.set_int('corner-radius', 8);
+                else
+                    settings.set_int('corner-radius', 18);
+            }
+        ));
+
+        cornersGroup.add(this._makeScaleRow(
+            settings,
+            signalIds,
+            'corner-radius',
+            'Corner radius (px)',
+            'Exact outer corner radius in pixels (0–36 px)',
+            0,
+            36,
             1,
-            v => `${v}%`
+            v => `${v} px`
         ));
 
         const borderWidthRow = new Adw.SpinRow({
             title: 'Outer border width (px)',
-            subtitle: 'Thickness of the glowing outer glass frame (0–4 px)',
+            subtitle: 'Thickness of the popup border (0–4 px)',
             adjustment: new Gtk.Adjustment({
                 lower: 0,
                 upper: 4,
@@ -236,33 +352,54 @@ export default class ProClipPreferences extends ExtensionPreferences {
             }),
         });
         settings.bind('border-width', borderWidthRow, 'value', Gio.SettingsBindFlags.DEFAULT);
-        glassGroup.add(borderWidthRow);
+        cornersGroup.add(borderWidthRow);
 
-        glassGroup.add(this._makeScaleRow(
+        const effectsGroup = new Adw.PreferencesGroup({
+            title: 'Opacity & Backdrop Dim',
+            description: 'Opacity and border glow apply when using Liquid Glass or when "Enable translucent glass effect" is on.',
+        });
+        layoutPage.add(effectsGroup);
+
+        const glassOpacityRow = this._makeScaleRow(
+            settings,
+            signalIds,
+            'glass-opacity',
+            'Surface opacity',
+            'Window opacity when translucent glass mode is active (35%–100%)',
+            35,
+            100,
+            1,
+            v => `${v}%`
+        );
+        const borderOpacityRow = this._makeScaleRow(
             settings,
             signalIds,
             'border-opacity',
-            'Border & rim glow opacity',
-            'Intensity of the glass border and inner edge highlight',
+            'Border highlight opacity',
+            'Border glow intensity in translucent glass mode (0%–100%)',
             0,
             100,
             5,
             v => `${v}%`
-        ));
-
-        const backdropDimRow = new Adw.SwitchRow({
-            title: 'Dim background behind popup',
-            subtitle: 'Darken the desktop behind ProClip to boost Liquid Glass contrast',
-        });
-        settings.bind('backdrop-dim', backdropDimRow, 'active', Gio.SettingsBindFlags.DEFAULT);
-        glassGroup.add(backdropDimRow);
+        );
+        const updateGlassRowSensitivity = () => {
+            const active = settings.get_string('theme-preset') === 'win-glass' ||
+                settings.get_boolean('enable-glass');
+            glassOpacityRow.sensitive = active;
+            borderOpacityRow.sensitive = active;
+        };
+        updateGlassRowSensitivity();
+        signalIds.push(settings.connect('changed::theme-preset', updateGlassRowSensitivity));
+        signalIds.push(settings.connect('changed::enable-glass', updateGlassRowSensitivity));
+        effectsGroup.add(glassOpacityRow);
+        effectsGroup.add(borderOpacityRow);
 
         const dimOpacityRow = this._makeScaleRow(
             settings,
             signalIds,
             'backdrop-dim-opacity',
             'Background dim darkness',
-            'How much to darken the wallpaper/desktop behind the popup',
+            'How dark to dim the desktop behind the popup (0%–80%)',
             0,
             80,
             5,
@@ -272,110 +409,14 @@ export default class ProClipPreferences extends ExtensionPreferences {
         signalIds.push(settings.connect('changed::backdrop-dim', () => {
             dimOpacityRow.sensitive = settings.get_boolean('backdrop-dim');
         }));
-        glassGroup.add(dimOpacityRow);
-
-        const shapeGroup = new Adw.PreferencesGroup({
-            title: 'Shape & Dimensions',
-            description: 'Exact numeric pixel controls for corners, popup dimensions, list column, and font.',
-        });
-        appearancePage.add(shapeGroup);
-
-        shapeGroup.add(this._makeScaleRow(
-            settings,
-            signalIds,
-            'corner-radius',
-            'Corner radius (px)',
-            'Exact border radius of the popup frame and inner cards (0–36 px)',
-            0,
-            36,
-            1,
-            v => `${v} px`
-        ));
-
-        const popupWidthRow = new Adw.SpinRow({
-            title: 'Popup width (px)',
-            subtitle: 'Total width of the centered ProClip overlay (560–1360 px)',
-            adjustment: new Gtk.Adjustment({
-                lower: 560,
-                upper: 1360,
-                step_increment: 20,
-                value: settings.get_int('popup-width'),
-            }),
-        });
-        settings.bind('popup-width', popupWidthRow, 'value', Gio.SettingsBindFlags.DEFAULT);
-        shapeGroup.add(popupWidthRow);
-
-        const popupHeightRow = new Adw.SpinRow({
-            title: 'Popup height (px)',
-            subtitle: 'Total height of the centered ProClip overlay (340–900 px)',
-            adjustment: new Gtk.Adjustment({
-                lower: 340,
-                upper: 900,
-                step_increment: 20,
-                value: settings.get_int('popup-height'),
-            }),
-        });
-        settings.bind('popup-height', popupHeightRow, 'value', Gio.SettingsBindFlags.DEFAULT);
-        shapeGroup.add(popupHeightRow);
-
-        const listWidthRow = new Adw.SpinRow({
-            title: 'List column width (px)',
-            subtitle: 'Width of the left clipboard history list column (220–560 px)',
-            adjustment: new Gtk.Adjustment({
-                lower: 220,
-                upper: 560,
-                step_increment: 10,
-                value: settings.get_int('list-width'),
-            }),
-        });
-        settings.bind('list-width', listWidthRow, 'value', Gio.SettingsBindFlags.DEFAULT);
-        shapeGroup.add(listWidthRow);
-
-        const fontSizePxRow = new Adw.SpinRow({
-            title: 'Text size (px)',
-            subtitle: 'Font size for list entries and preview text (10–20 px)',
-            adjustment: new Gtk.Adjustment({
-                lower: 10,
-                upper: 20,
-                step_increment: 1,
-                value: settings.get_int('font-size-px'),
-            }),
-        });
-        settings.bind('font-size-px', fontSizePxRow, 'value', Gio.SettingsBindFlags.DEFAULT);
-        shapeGroup.add(fontSizePxRow);
-
-        const visibilityGroup = new Adw.PreferencesGroup({
-            title: 'Elements & Visibility',
-        });
-        appearancePage.add(visibilityGroup);
-
-        const showBrandRow = new Adw.SwitchRow({
-            title: 'Show ProClip header badge',
-            subtitle: 'Display the ProClip icon and title pill on the left of the header bar',
-        });
-        settings.bind('show-brand-title', showBrandRow, 'active', Gio.SettingsBindFlags.DEFAULT);
-        visibilityGroup.add(showBrandRow);
-
-        const showLineNumsRow = new Adw.SwitchRow({
-            title: 'Show code line numbers',
-            subtitle: 'Render numbered lines beside multi-line text in the right preview pane',
-        });
-        settings.bind('show-line-numbers', showLineNumsRow, 'active', Gio.SettingsBindFlags.DEFAULT);
-        visibilityGroup.add(showLineNumsRow);
-
-        const showIndicatorRow = new Adw.SwitchRow({
-            title: 'Show top bar icon',
-            subtitle: 'Display the ProClip clipboard button in the GNOME top panel',
-        });
-        settings.bind('show-indicator', showIndicatorRow, 'active', Gio.SettingsBindFlags.DEFAULT);
-        visibilityGroup.add(showIndicatorRow);
+        effectsGroup.add(dimOpacityRow);
 
         const resetGroup = new Adw.PreferencesGroup();
-        appearancePage.add(resetGroup);
+        layoutPage.add(resetGroup);
 
         const resetRow = new Adw.ActionRow({
-            title: 'Reset appearance to defaults',
-            subtitle: 'Restore default theme, transparency, corner radius, dimensions, and elements',
+            title: 'Reset all appearance & layout defaults',
+            subtitle: 'Restore default Kanagawa Dark solid theme, dimensions, corners, and elements',
         });
         const resetAppearanceBtn = new Gtk.Button({
             label: 'Reset',
@@ -385,6 +426,7 @@ export default class ProClipPreferences extends ExtensionPreferences {
         resetAppearanceBtn.connect('clicked', () => {
             for (const k of [
                 'theme-preset',
+                'enable-glass',
                 'popup-size',
                 'font-size',
                 'corner-style',
@@ -417,13 +459,13 @@ export default class ProClipPreferences extends ExtensionPreferences {
 
     _addWindowsPreviewGroup(appearancePage, settings, signalIds, window) {
         const previewGroup = new Adw.PreferencesGroup({
-            title: 'Live Liquid Glass Preview',
-            description: 'Interactive mockup reflecting all transparency, radius, dimension, border, and element settings above & below.',
+            title: 'Live Preview',
+            description: 'Interactive mockup reflecting your current theme, surface style, size, and elements.',
         });
         appearancePage.add(previewGroup);
 
         const sizeReadout = new Gtk.Label({
-            label: '900 × 540 px  •  82% glass  •  18 px radius',
+            label: '900 × 540 px  •  18 px radius',
             xalign: 0,
             css_classes: ['dim-label', 'caption'],
         });
@@ -457,7 +499,7 @@ export default class ProClipPreferences extends ExtensionPreferences {
             css_classes: ['proclip-win-brand'],
         });
         brandBox.append(new Gtk.Image({
-            icon_name: 'edit-copy-symbolic',
+            icon_name: 'edit-paste-symbolic',
             pixel_size: 15,
         }));
         brandBox.append(new Gtk.Label({
@@ -610,11 +652,12 @@ export default class ProClipPreferences extends ExtensionPreferences {
                 body: 'ssh-ed25519 AAAA...proclip-demo',
             },
             {
-                title: 'Image 1864x56 · 58.8 KB',
+                title: 'Image 1884×1061 · 192.0 KB',
                 sub: '15h ago',
-                meta: 'image/png  •  58.8 KB',
+                meta: 'image/png  •  1884×1061  •  192.0 KB  •  15h ago',
                 pinned: false,
-                body: '[Liquid Glass Image / GIF Preview]',
+                isImage: true,
+                body: 'Centered aspect-fit image preview\n(1884 × 1061 PNG)',
             },
         ];
 
@@ -645,6 +688,10 @@ export default class ProClipPreferences extends ExtensionPreferences {
                     btn.add_css_class('active');
                     previewMeta.label = item.meta;
                     previewBody.label = item.body;
+                    const showNums = !item.isImage && settings.get_boolean('show-line-numbers');
+                    previewLineNums.visible = showNums;
+                    previewBody.xalign = item.isImage ? 0.5 : 0;
+                    previewBody.yalign = item.isImage ? 0.5 : 0;
                     const lines = Math.max(1, item.body.split('\n').length);
                     previewLineNums.label = Array.from({length: lines}, (_, idx) => String(idx + 1)).join('\n');
                     previewPinBtn.label = item.pinned ? 'Unpin' : 'Pin';
@@ -784,7 +831,7 @@ export default class ProClipPreferences extends ExtensionPreferences {
         settingsSplit.append(setLeft);
 
         setLeft.append(new Gtk.Label({
-            label: 'Appearance & Liquid Glass (Windows dropdowns)',
+            label: 'Appearance & Behavior',
             xalign: 0,
             css_classes: ['proclip-win-muted'],
         }));
@@ -847,7 +894,7 @@ export default class ProClipPreferences extends ExtensionPreferences {
         }));
 
         const footerHint = new Gtk.Label({
-            label: '↑/↓ Select   •   Enter Copy (;key auto-pastes)   •   Ctrl+P Pin   •   Ctrl+E Expand   •   Esc Close',
+            label: '↑/↓ Select   •   Enter Copy (;key auto-pastes)   •   Right-click / Del: Delete   •   Ctrl+P Pin   •   Esc Close',
             xalign: 0,
             ellipsize: 3,
             css_classes: ['proclip-win-muted'],
@@ -939,7 +986,8 @@ export default class ProClipPreferences extends ExtensionPreferences {
 
         const updatePreviewStyle = () => {
             const themeKey = settings.get_string('theme-preset');
-            const p = palMap[themeKey] || palMap['win-glass'];
+            const p = palMap[themeKey] || palMap.kanagawa;
+            const useGlass = themeKey === 'win-glass' || settings.get_boolean('enable-glass');
             const opacityPct = settings.get_int('glass-opacity');
             const radiusPx = settings.get_int('corner-radius');
             const popupW = settings.get_int('popup-width');
@@ -953,8 +1001,8 @@ export default class ProClipPreferences extends ExtensionPreferences {
             const dimOn = settings.get_boolean('backdrop-dim');
             const dimPct = settings.get_int('backdrop-dim-opacity');
 
-            const alpha = Math.max(0.35, Math.min(1.0, opacityPct / 100.0));
-            const borderAlpha = Math.max(0.0, Math.min(1.0, borderOpacityPct / 100.0));
+            const alpha = useGlass ? Math.max(0.35, Math.min(1.0, opacityPct / 100.0)) : 1.0;
+            const borderAlpha = useGlass ? Math.max(0.0, Math.min(1.0, borderOpacityPct / 100.0)) : 0.90;
             const dimAlpha = dimOn ? (dimPct / 100.0) * 0.55 : 0.0;
 
             const rOuter = radiusPx;
@@ -968,39 +1016,47 @@ export default class ProClipPreferences extends ExtensionPreferences {
             listCard.width_request = previewListW;
             mainSplit.height_request = previewBodyH;
 
-            sizeReadout.label = `${popupW} × ${popupH} px  •  ${opacityPct}% glass  •  ${radiusPx} px radius`;
+            sizeReadout.label = useGlass
+                ? `${popupW} × ${popupH} px  •  ${opacityPct}% glass  •  ${radiusPx} px`
+                : `${popupW} × ${popupH} px  •  Solid  •  ${radiusPx} px`;
 
             dropdownValueLabels.theme.label = p.name;
-            dropdownValueLabels.opacity.label = `${opacityPct}% (Liquid Glass)`;
+            dropdownValueLabels.opacity.label = useGlass ? `${opacityPct}% (Glass)` : '100% (Solid)';
             dropdownValueLabels.corners.label = `${radiusPx} px`;
             dropdownValueLabels.font.label = `${fontPx} px`;
             dropdownValueLabels.size.label = `${popupW} × ${popupH} (list ${listW})`;
 
             const rgba = (arr, a) => `rgba(${arr[0]}, ${arr[1]}, ${arr[2]}, ${a.toFixed(2)})`;
-            const panelAlpha = Math.min(0.98, alpha + 0.04);
+            const panelAlpha = useGlass ? Math.min(0.98, alpha + 0.04) : 1.0;
             const borderColor = rgba(p.borderRgb, borderAlpha);
-            const rimColor = rgba(p.rimRgb, borderAlpha * 0.55);
-            const rowSubColor = rgba(p.borderRgb, 0.24);
+            const rimColor = useGlass ? rgba(p.rimRgb, borderAlpha * 0.55) : 'transparent';
+            const rowSubColor = rgba(p.borderRgb, useGlass ? 0.24 : 0.35);
             const isLight = themeKey === 'light';
-            const rowBg = isLight ? 'rgba(255, 255, 255, 0.65)' : 'rgba(30, 44, 72, 0.46)';
-            const rowBorder = isLight ? 'rgba(59, 130, 246, 0.22)' : 'rgba(148, 178, 224, 0.20)';
+            const rowBg = useGlass
+                ? (isLight ? 'rgba(255, 255, 255, 0.65)' : 'rgba(30, 44, 72, 0.46)')
+                : (isLight ? 'rgba(15, 23, 42, 0.04)' : 'rgba(255, 255, 255, 0.03)');
+            const rowBorder = useGlass
+                ? (isLight ? 'rgba(59, 130, 246, 0.22)' : 'rgba(148, 178, 224, 0.20)')
+                : 'transparent';
 
             const css = `
                 .proclip-win-stage {
-                    border-radius: 16px;
-                    padding: 18px;
+                    border-radius: 14px;
+                    padding: 16px;
                     background: linear-gradient(135deg,
-                        rgba(${Math.round(43 * (1 - dimAlpha))}, ${Math.round(58 * (1 - dimAlpha))}, ${Math.round(118 * (1 - dimAlpha))}, 1) 0%,
-                        rgba(${Math.round(78 * (1 - dimAlpha))}, ${Math.round(36 * (1 - dimAlpha))}, ${Math.round(104 * (1 - dimAlpha))}, 1) 50%,
-                        rgba(${Math.round(24 * (1 - dimAlpha))}, ${Math.round(86 * (1 - dimAlpha))}, ${Math.round(114 * (1 - dimAlpha))}, 1) 100%);
+                        rgba(${Math.round(32 * (1 - dimAlpha))}, ${Math.round(44 * (1 - dimAlpha))}, ${Math.round(74 * (1 - dimAlpha))}, 1) 0%,
+                        rgba(${Math.round(48 * (1 - dimAlpha))}, ${Math.round(34 * (1 - dimAlpha))}, ${Math.round(68 * (1 - dimAlpha))}, 1) 50%,
+                        rgba(${Math.round(24 * (1 - dimAlpha))}, ${Math.round(58 * (1 - dimAlpha))}, ${Math.round(78 * (1 - dimAlpha))}, 1) 100%);
                 }
                 .proclip-win-card {
                     border-radius: ${rOuter}px;
                     padding: 14px;
-                    background: linear-gradient(180deg, ${rgba(p.bgTop, alpha)} 0%, ${rgba(p.bgBot, Math.min(1.0, alpha + 0.04))} 100%);
+                    background: ${useGlass
+                        ? `linear-gradient(180deg, ${rgba(p.bgTop, alpha)} 0%, ${rgba(p.bgBot, Math.min(1.0, alpha + 0.04))} 100%)`
+                        : rgba(p.bgTop, 1.0)};
                     border: ${borderW}px solid ${borderColor};
                     color: ${p.fg};
-                    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55), inset 0 1px 0 ${rimColor};
+                    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.50), inset 0 1px 0 ${rimColor};
                     font-size: ${fontPx}px;
                 }
                 .proclip-win-brand {
@@ -1014,28 +1070,28 @@ export default class ProClipPreferences extends ExtensionPreferences {
                 .proclip-win-panel {
                     border-radius: ${rInner}px;
                     padding: 9px;
-                    background: ${rgba(p.panel, panelAlpha * 0.72)};
+                    background: ${rgba(p.panel, useGlass ? panelAlpha * 0.72 : 1.0)};
                     border: 1px solid ${rowSubColor};
                     box-shadow: inset 0 1px 0 ${rimColor};
                 }
                 .proclip-win-codebox {
                     border-radius: ${Math.max(4, rInner - 3)}px;
                     padding: 10px 12px;
-                    background: ${rgba(p.codeBg, Math.min(0.95, alpha + 0.06))};
-                    border: 1px solid ${rowBorder};
+                    background: ${rgba(p.codeBg, useGlass ? Math.min(0.95, alpha + 0.06) : 1.0)};
+                    border: 1px solid ${useGlass ? rowBorder : rowSubColor};
                 }
                 .proclip-win-linenums {
                     font-family: monospace;
                     font-size: ${Math.max(9, fontPx - 1)}px;
                     color: ${p.muted};
                     padding-right: 6px;
-                    border-right: 1px solid ${rowBorder};
+                    border-right: 1px solid ${rowSubColor};
                 }
                 .proclip-win-input, .proclip-win-combo {
                     border-radius: ${rBtn}px;
                     padding: 6px 10px;
-                    background: ${rgba(p.input, 0.84)};
-                    border: 1px solid ${rowBorder};
+                    background: ${rgba(p.input, useGlass ? 0.84 : 1.0)};
+                    border: 1px solid ${rowSubColor};
                     color: ${p.fg};
                     box-shadow: inset 0 1px 0 ${rimColor};
                 }
@@ -1043,9 +1099,9 @@ export default class ProClipPreferences extends ExtensionPreferences {
                     border-radius: ${rBtn}px;
                     padding: 5px 11px;
                     font-weight: 600;
-                    background: ${rgba(p.btn, 0.78)};
+                    background: ${rgba(p.btn, useGlass ? 0.78 : 1.0)};
                     color: ${p.fg};
-                    border: 1px solid ${rowBorder};
+                    border: 1px solid ${rowSubColor};
                     box-shadow: inset 0 1px 0 ${rimColor};
                 }
                 .proclip-win-action.pinned {
@@ -1056,10 +1112,12 @@ export default class ProClipPreferences extends ExtensionPreferences {
                     border-radius: ${rBtn}px;
                     padding: 5px 11px;
                     font-weight: bold;
-                    background: linear-gradient(180deg, ${p.accentTop} 0%, ${p.accentBot} 100%);
+                    background: ${useGlass
+                        ? `linear-gradient(180deg, ${p.accentTop} 0%, ${p.accentBot} 100%)`
+                        : p.accentBot};
                     color: ${p.darkFg};
                     border: 1px solid ${p.accentTop};
-                    box-shadow: 0 0 14px ${rgba(p.borderRgb, 0.40)}, inset 0 1px 0 rgba(255,255,255,0.45);
+                    box-shadow: ${useGlass ? `0 0 14px ${rgba(p.borderRgb, 0.40)}, inset 0 1px 0 rgba(255,255,255,0.45)` : 'none'};
                 }
                 .proclip-win-row {
                     border-radius: ${Math.max(4, rBtn)}px;
@@ -1080,11 +1138,13 @@ export default class ProClipPreferences extends ExtensionPreferences {
                     color: ${p.gold};
                 }
                 .proclip-win-row.active {
-                    background: linear-gradient(180deg, ${p.accentTop} 0%, ${p.accentBot} 100%);
+                    background: ${useGlass
+                        ? `linear-gradient(180deg, ${p.accentTop} 0%, ${p.accentBot} 100%)`
+                        : p.accentTop};
                     color: ${p.darkFg};
                     font-weight: bold;
                     border: 1px solid ${p.accentTop};
-                    box-shadow: 0 0 16px ${rgba(p.borderRgb, 0.42)}, inset 0 1px 0 rgba(255,255,255,0.40);
+                    box-shadow: ${useGlass ? `0 0 16px ${rgba(p.borderRgb, 0.42)}, inset 0 1px 0 rgba(255,255,255,0.40)` : 'none'};
                 }
                 .proclip-win-row.active .proclip-win-row-sub {
                     color: ${p.darkFg};
@@ -1110,6 +1170,7 @@ export default class ProClipPreferences extends ExtensionPreferences {
 
         for (const k of [
             'theme-preset',
+            'enable-glass',
             'glass-opacity',
             'corner-radius',
             'popup-width',

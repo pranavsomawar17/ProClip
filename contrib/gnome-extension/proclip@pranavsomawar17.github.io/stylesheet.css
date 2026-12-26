@@ -572,20 +572,56 @@
 }
 
 .proclip-brand-icon {
-    color: #38bdf8;
+    color: #7e9cd8;
 }
 
 .proclip-brand-title {
     font-weight: bold;
     font-size: 15px;
-    color: #ecf1fa;
+    color: inherit;
+}
+
+.proclip-row-thumb {
+    border-radius: 6px;
 }
 
 .proclip-preview-code-box {
-    background-color: rgba(7, 11, 22, 0.72);
-    border: 1px solid rgba(120, 165, 220, 0.22);
+    background-color: #181822;
+    border: 1px solid rgba(126, 156, 216, 0.25);
     border-radius: 10px;
     padding: 12px;
+}
+
+.proclip-card.theme-midnight .proclip-preview-code-box {
+    background-color: #0b1120;
+    border-color: rgba(56, 189, 248, 0.28);
+}
+
+.proclip-card.theme-catppuccin .proclip-preview-code-box {
+    background-color: #181825;
+    border-color: rgba(203, 166, 247, 0.28);
+}
+
+.proclip-card.theme-nord .proclip-preview-code-box {
+    background-color: #242933;
+    border-color: rgba(136, 192, 208, 0.28);
+}
+
+.proclip-card.theme-light .proclip-preview-code-box {
+    background-color: #f8fafc;
+    border-color: rgba(37, 99, 235, 0.22);
+}
+
+.proclip-card.theme-light .proclip-brand-icon {
+    color: #2563eb;
+}
+
+.proclip-card.theme-light .proclip-preview-linenums {
+    color: rgba(15, 23, 42, 0.45);
+}
+
+.proclip-preview-image-wrap {
+    padding: 6px;
 }
 
 .proclip-preview-linenums {
@@ -597,6 +633,15 @@
 }
 
 /* ── Theme: Windows Liquid Glass (Mockup Inspired) ──────────────────── */
+.proclip-card.theme-win-glass .proclip-brand-icon {
+    color: #38bdf8;
+}
+
+.proclip-card.theme-win-glass .proclip-preview-code-box {
+    background-color: rgba(7, 11, 22, 0.72);
+    border: 1px solid rgba(120, 165, 220, 0.22);
+}
+
 .proclip-card.theme-win-glass {
     background-color: rgba(15, 22, 38, 0.82);
     color: #e6eefb;

@@ -96,6 +96,12 @@
       <description>Legacy border radius style preset for the ProClip popup card.</description>
     </key>
 
+    <key name="enable-glass" type="b">
+      <default>false</default>
+      <summary>Enable translucent glass effect</summary>
+      <description>Apply translucent glass opacity and glow effects even on non-glass themes.</description>
+    </key>
+
     <key name="glass-opacity" type="i">
       <default>82</default>
       <range min="35" max="100"/>

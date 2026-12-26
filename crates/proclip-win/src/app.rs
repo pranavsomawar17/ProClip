@@ -15,7 +15,7 @@
 //! subclassed `WNDPROC`s never contend with `STATE`.
 
 use crate::glass::{
-    configure_glass_appearance, create_backdrop_window, draw_glass_surface, fill_vertical_gradient,
+    configure_glass_appearance, create_backdrop_window, draw_surface, fill_vertical_gradient,
     mix_rgb, sync_backdrop_window, BACKDROP_PRESETS,
 };
 use crate::win32::*;
@@ -77,6 +77,22 @@ const ID_SET_LBL_SIZE: usize = 315;
 const ID_SET_LBL_CORNER: usize = 316;
 const ID_SET_LBL_LISTW: usize = 317;
 const ID_SET_LBL_AUTOSTART: usize = 318;
+const ID_SET_SURFACE_CB: usize = 319;
+const ID_SET_BORDER_CB: usize = 320;
+const ID_SET_BRAND_CB: usize = 321;
+const ID_SET_MAXITEMS_CB: usize = 322;
+const ID_SET_CAPTURE_IMG_CB: usize = 323;
+const ID_SET_AUTOPASTE_CB: usize = 324;
+const ID_SET_LBL_SURFACE: usize = 325;
+const ID_SET_LBL_BORDER: usize = 326;
+const ID_SET_LBL_BRAND: usize = 327;
+const ID_SET_LBL_MAXITEMS: usize = 328;
+const ID_SET_LBL_CAPTURE_IMG: usize = 329;
+const ID_SET_LBL_AUTOPASTE: usize = 330;
+const ID_SET_TAB_APPEAR: usize = 331;
+const ID_SET_TAB_LAYOUT: usize = 332;
+const ID_SET_TAB_BEHAVIOR: usize = 333;
+const ID_SET_TAB_HELP: usize = 334;
 
 const VK_J: i32 = 0x4A;
 const VK_E: i32 = 0x45;
@@ -279,9 +295,63 @@ const LIST_SPLIT_PRESETS: [(&str, i32); 4] = [
     ("48% (Wide)", 48),
 ];
 
+const SURFACE_PRESETS: [&str; 3] = [
+    "Auto (Theme Default)",
+    "Clean Solid (No Glass)",
+    "Liquid Glass (All Themes)",
+];
+
+const BORDER_PRESETS: [(&str, i32); 4] = [
+    ("1 px (Default)", 1),
+    ("0 px (Borderless)", 0),
+    ("2 px (Medium)", 2),
+    ("3 px (Bold)", 3),
+];
+
+const BRAND_PRESETS: [(&str, bool); 2] = [
+    ("Show ProClip Header", true),
+    ("Hide Header Badge", false),
+];
+
+const MAX_ITEMS_PRESETS: [(&str, usize); 4] = [
+    ("50 items (Default)", 50),
+    ("25 items", 25),
+    ("100 items", 100),
+    ("200 items", 200),
+];
+
+const CAPTURE_IMG_PRESETS: [(&str, bool); 2] = [
+    ("Enabled (PNG / GIF)", true),
+    ("Disabled (Text only)", false),
+];
+
+const AUTOPASTE_PRESETS: [(&str, bool); 2] = [
+    ("Auto-Paste (;expand)", true),
+    ("Copy Only (No Paste)", false),
+];
+
+fn format_bytes(n: i64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{:.2} MB", n as f64 / (1024.0 * 1024.0))
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum SettingsCategory {
+    Appear,
+    Layout,
+    Behavior,
+    Help,
+}
+
 #[derive(Copy, Clone)]
 struct UiPrefs {
     theme_idx: usize,
+    surface_idx: usize,
     backdrop_idx: usize,
     opacity_pct: Option<u8>,
     font_idx: usize,
@@ -291,14 +361,21 @@ struct UiPrefs {
     custom_win_h: Option<i32>,
     corner_idx: usize,
     custom_corner_px: Option<i32>,
+    border_w_idx: usize,
+    custom_border_px: Option<i32>,
     list_split_idx: usize,
     custom_list_pct: Option<i32>,
+    show_brand: bool,
+    max_items_idx: usize,
+    capture_images: bool,
+    auto_paste_expand: bool,
 }
 
 impl UiPrefs {
     const fn const_default() -> Self {
         Self {
             theme_idx: 0,
+            surface_idx: 0,
             backdrop_idx: 0,
             opacity_pct: None,
             font_idx: 1,
@@ -308,8 +385,14 @@ impl UiPrefs {
             custom_win_h: None,
             corner_idx: 0,
             custom_corner_px: None,
+            border_w_idx: 0,
+            custom_border_px: None,
             list_split_idx: 0,
             custom_list_pct: None,
+            show_brand: true,
+            max_items_idx: 0,
+            capture_images: true,
+            auto_paste_expand: true,
         }
     }
 }
@@ -338,6 +421,11 @@ impl UiPrefs {
                     "theme" => {
                         if let Ok(n) = v.parse::<usize>() {
                             p.theme_idx = n % palettes().len();
+                        }
+                    }
+                    "surface" => {
+                        if let Ok(n) = v.parse::<usize>() {
+                            p.surface_idx = n % SURFACE_PRESETS.len();
                         }
                     }
                     "backdrop" => {
@@ -385,6 +473,16 @@ impl UiPrefs {
                             p.custom_corner_px = Some(n.clamp(0, 36));
                         }
                     }
+                    "border_idx" => {
+                        if let Ok(n) = v.parse::<usize>() {
+                            p.border_w_idx = n % BORDER_PRESETS.len();
+                        }
+                    }
+                    "border_width" => {
+                        if let Ok(n) = v.parse::<i32>() {
+                            p.custom_border_px = Some(n.clamp(0, 4));
+                        }
+                    }
                     "list_split" => {
                         if let Ok(n) = v.parse::<usize>() {
                             p.list_split_idx = n % LIST_SPLIT_PRESETS.len();
@@ -394,6 +492,20 @@ impl UiPrefs {
                         if let Ok(n) = v.parse::<i32>() {
                             p.custom_list_pct = Some(n.clamp(25, 65));
                         }
+                    }
+                    "show_brand" => {
+                        p.show_brand = v != "0" && v != "false";
+                    }
+                    "max_items_idx" => {
+                        if let Ok(n) = v.parse::<usize>() {
+                            p.max_items_idx = n % MAX_ITEMS_PRESETS.len();
+                        }
+                    }
+                    "capture_images" => {
+                        p.capture_images = v != "0" && v != "false";
+                    }
+                    "auto_paste_expand" => {
+                        p.auto_paste_expand = v != "0" && v != "false";
                     }
                     "curved" => {
                         if v == "0" || v == "false" {
@@ -413,13 +525,19 @@ impl UiPrefs {
                 let _ = std::fs::create_dir_all(parent);
             }
             let mut content = format!(
-                "theme={}\nbackdrop={}\nfont={}\nsize={}\ncorner={}\nlist_split={}\n",
+                "theme={}\nsurface={}\nbackdrop={}\nfont={}\nsize={}\ncorner={}\nborder_idx={}\nlist_split={}\nshow_brand={}\nmax_items_idx={}\ncapture_images={}\nauto_paste_expand={}\n",
                 self.theme_idx,
+                self.surface_idx,
                 self.backdrop_idx,
                 self.font_idx,
                 self.size_idx,
                 self.corner_idx,
+                self.border_w_idx,
                 self.list_split_idx,
+                if self.show_brand { 1 } else { 0 },
+                self.max_items_idx,
+                if self.capture_images { 1 } else { 0 },
+                if self.auto_paste_expand { 1 } else { 0 },
             );
             if let Some(pct) = self.opacity_pct {
                 content.push_str(&format!("opacity_pct={pct}\n"));
@@ -433,6 +551,9 @@ impl UiPrefs {
             if let Some(cr) = self.custom_corner_px {
                 content.push_str(&format!("corner_radius={cr}\n"));
             }
+            if let Some(bw) = self.custom_border_px {
+                content.push_str(&format!("border_width={bw}\n"));
+            }
             if let Some(lp) = self.custom_list_pct {
                 content.push_str(&format!("list_pct={lp}\n"));
             }
@@ -442,6 +563,14 @@ impl UiPrefs {
 
     fn palette(self) -> ThemePalette {
         palettes()[self.theme_idx % palettes().len()]
+    }
+
+    fn is_glass_enabled(self) -> bool {
+        match self.surface_idx {
+            1 => false,
+            2 => true,
+            _ => self.theme_idx == 0,
+        }
     }
 
     fn font_spec(self) -> (i32, i32) {
@@ -468,10 +597,20 @@ impl UiPrefs {
             .clamp(0, 36)
     }
 
+    fn border_width(self) -> i32 {
+        self.custom_border_px
+            .unwrap_or_else(|| BORDER_PRESETS[self.border_w_idx % BORDER_PRESETS.len()].1)
+            .clamp(0, 4)
+    }
+
     fn list_pct(self) -> i32 {
         self.custom_list_pct
             .unwrap_or_else(|| LIST_SPLIT_PRESETS[self.list_split_idx % LIST_SPLIT_PRESETS.len()].1)
             .clamp(25, 65)
+    }
+
+    fn max_items(self) -> usize {
+        MAX_ITEMS_PRESETS[self.max_items_idx % MAX_ITEMS_PRESETS.len()].1
     }
 }
 
@@ -540,19 +679,35 @@ struct UiHandles {
     hwnd_exp_add: HWND,
     hwnd_exp_list: HWND,
     hwnd_exp_status: HWND,
+    hwnd_set_tab_appear: HWND,
+    hwnd_set_tab_layout: HWND,
+    hwnd_set_tab_behavior: HWND,
+    hwnd_set_tab_help: HWND,
     hwnd_set_theme: HWND,
+    hwnd_set_surface: HWND,
     hwnd_set_backdrop: HWND,
+    hwnd_set_brand: HWND,
     hwnd_set_font: HWND,
     hwnd_set_size: HWND,
     hwnd_set_corner: HWND,
+    hwnd_set_border: HWND,
     hwnd_set_listw: HWND,
+    hwnd_set_maxitems: HWND,
+    hwnd_set_capture_img: HWND,
+    hwnd_set_autopaste: HWND,
     hwnd_set_autostart: HWND,
     hwnd_lbl_theme: HWND,
+    hwnd_lbl_surface: HWND,
     hwnd_lbl_backdrop: HWND,
+    hwnd_lbl_brand: HWND,
     hwnd_lbl_font: HWND,
     hwnd_lbl_size: HWND,
     hwnd_lbl_corner: HWND,
+    hwnd_lbl_border: HWND,
     hwnd_lbl_listw: HWND,
+    hwnd_lbl_maxitems: HWND,
+    hwnd_lbl_capture_img: HWND,
+    hwnd_lbl_autopaste: HWND,
     hwnd_lbl_autostart: HWND,
     hwnd_set_reset: HWND,
     hwnd_set_status: HWND,
@@ -619,6 +774,7 @@ thread_local! {
     static UI: Cell<Option<UiHandles>> = const { Cell::new(None) };
     static PREFS: Cell<UiPrefs> = const { Cell::new(UiPrefs::const_default()) };
     static VIEW: Cell<ViewMode> = const { Cell::new(ViewMode::History) };
+    static SETTINGS_TAB: Cell<SettingsCategory> = const { Cell::new(SettingsCategory::Appear) };
     static IS_ACTIVATED: Cell<bool> = const { Cell::new(false) };
     static IN_MODAL: Cell<bool> = const { Cell::new(false) };
     static DROPDOWN_OPEN: Cell<bool> = const { Cell::new(false) };
@@ -679,15 +835,17 @@ fn help_text_body() -> &'static str {
      • Right-Click/Del  : Delete item or expansion immediately\r\n\
      • Esc / Click away : Close popup without disturbing external clicks\r\n\
      \r\n\
-     Liquid Glass & Appearance Controls:\r\n\
-     • Use the Settings dropdowns (gear button) to adjust:\r\n\
-       Theme, Transparency (60%-100%), Corner Radius (0px-28px),\r\n\
-       Text Size (11pt-16pt), Window Size, List Split %, and Auto-Start.\r\n\
-     • Fine-tune any exact pixel/percent value in win-ui.conf using:\r\n\
-       opacity_pct=78, corner_radius=20, win_width=980, win_height=600,\r\n\
-       list_pct=38, font_pt=13\r\n\
-     • Setting Auto-Start to 'Start Silently (Fast)' registers HKCU\\Run with\r\n\
-       --background so ProClip starts immediately on login.\r\n\
+     Appearance, Glass & Behavior Settings:\r\n\
+     • Click the gear icon and choose a category on the left:\r\n\
+       1) Appearance        : Theme, Surface Look (Solid vs Liquid Glass),\r\n\
+                              Transparency %, Header Badge.\r\n\
+       2) Layout & Shape    : Corner Radius (0-28px), Border Width (0-3px),\r\n\
+                              Text Size, Window Size, List Split %.\r\n\
+       3) Clipboard & Expand: Max History Items, Capture Images,\r\n\
+                              Expand Auto-Paste, Auto-Start.\r\n\
+     • Exact custom overrides in %LOCALAPPDATA%\\proclip\\win-ui.conf:\r\n\
+       opacity_pct=78, corner_radius=20, border_width=2, win_width=980,\r\n\
+       win_height=600, list_pct=38, font_pt=13, show_brand=1\r\n\
      \r\n\
      Disable Windows Built-in Win+V:\r\n\
      • Windows Settings -> System -> Clipboard -> Clipboard history -> Off\r\n\
@@ -738,8 +896,13 @@ pub fn run() -> anyhow::Result<()> {
         let brush_sheen = CreateSolidBrush(pal.sheen);
         let brush_dark_fg = CreateSolidBrush(pal.dark_fg);
         let brush_text = CreateSolidBrush(pal.text);
-        let pen_border = CreatePen(PS_SOLID, sc(1).max(1), pal.border);
-        let pen_accent = CreatePen(PS_SOLID, sc(2).max(1), pal.accent);
+        let bw = prefs.border_width();
+        let pen_border = if bw == 0 {
+            CreatePen(5 /* PS_NULL */, 0, 0)
+        } else {
+            CreatePen(PS_SOLID, sc(bw).max(1), pal.border)
+        };
+        let pen_accent = CreatePen(PS_SOLID, sc(bw.max(1) + 1).max(1), pal.accent);
 
         let font_ui = make_ui_font("Segoe UI", pt_size, dpi, FW_NORMAL);
         let font_bold = make_ui_font("Segoe UI", pt_size, dpi, FW_SEMIBOLD);
@@ -917,19 +1080,35 @@ pub fn run() -> anyhow::Result<()> {
             hwnd_exp_add: null_mut(),
             hwnd_exp_list: null_mut(),
             hwnd_exp_status: null_mut(),
+            hwnd_set_tab_appear: null_mut(),
+            hwnd_set_tab_layout: null_mut(),
+            hwnd_set_tab_behavior: null_mut(),
+            hwnd_set_tab_help: null_mut(),
             hwnd_set_theme: null_mut(),
+            hwnd_set_surface: null_mut(),
             hwnd_set_backdrop: null_mut(),
+            hwnd_set_brand: null_mut(),
             hwnd_set_font: null_mut(),
             hwnd_set_size: null_mut(),
             hwnd_set_corner: null_mut(),
+            hwnd_set_border: null_mut(),
             hwnd_set_listw: null_mut(),
+            hwnd_set_maxitems: null_mut(),
+            hwnd_set_capture_img: null_mut(),
+            hwnd_set_autopaste: null_mut(),
             hwnd_set_autostart: null_mut(),
             hwnd_lbl_theme: null_mut(),
+            hwnd_lbl_surface: null_mut(),
             hwnd_lbl_backdrop: null_mut(),
+            hwnd_lbl_brand: null_mut(),
             hwnd_lbl_font: null_mut(),
             hwnd_lbl_size: null_mut(),
             hwnd_lbl_corner: null_mut(),
+            hwnd_lbl_border: null_mut(),
             hwnd_lbl_listw: null_mut(),
+            hwnd_lbl_maxitems: null_mut(),
+            hwnd_lbl_capture_img: null_mut(),
+            hwnd_lbl_autopaste: null_mut(),
             hwnd_lbl_autostart: null_mut(),
             hwnd_set_reset: null_mut(),
             hwnd_set_status: null_mut(),
@@ -984,7 +1163,7 @@ pub fn run() -> anyhow::Result<()> {
             });
         });
 
-        spawn_store_init(hwnd);
+        spawn_store_init(hwnd, prefs.max_items());
 
         let start_hidden = std::env::args().any(|a| a == "--background" || a == "--hidden");
         if !start_hidden {
@@ -1013,7 +1192,7 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-unsafe fn spawn_store_init(hwnd: HWND) {
+unsafe fn spawn_store_init(hwnd: HWND, max_items: usize) {
     let hwnd_addr = hwnd as usize;
     std::thread::spawn(move || {
         let res = (|| -> anyhow::Result<StoreReadyPayload> {
@@ -1022,7 +1201,7 @@ unsafe fn spawn_store_init(hwnd: HWND) {
             let filter = ListFilter {
                 pinned: None,
                 kind: None,
-                limit: 50,
+                limit: max_items,
                 offset: 0,
             };
             let rows = store
@@ -1171,28 +1350,42 @@ unsafe fn create_settings_combo(
 }
 
 unsafe fn sync_settings_dropdowns(ui: &UiHandles, prefs: UiPrefs) {
-    if !ui.hwnd_set_theme.is_null() {
-        SendMessageW(ui.hwnd_set_theme, CB_SETCURSEL, prefs.theme_idx as WPARAM, 0);
-    }
-    if !ui.hwnd_set_backdrop.is_null() {
-        SendMessageW(ui.hwnd_set_backdrop, CB_SETCURSEL, prefs.backdrop_idx as WPARAM, 0);
-    }
-    if !ui.hwnd_set_font.is_null() {
-        SendMessageW(ui.hwnd_set_font, CB_SETCURSEL, prefs.font_idx as WPARAM, 0);
-    }
-    if !ui.hwnd_set_size.is_null() {
-        SendMessageW(ui.hwnd_set_size, CB_SETCURSEL, prefs.size_idx as WPARAM, 0);
-    }
-    if !ui.hwnd_set_corner.is_null() {
-        SendMessageW(ui.hwnd_set_corner, CB_SETCURSEL, prefs.corner_idx as WPARAM, 0);
-    }
-    if !ui.hwnd_set_listw.is_null() {
-        SendMessageW(ui.hwnd_set_listw, CB_SETCURSEL, prefs.list_split_idx as WPARAM, 0);
-    }
-    if !ui.hwnd_set_autostart.is_null() {
-        let auto_sel = if is_windows_autostart_enabled() { 1 } else { 0 };
-        SendMessageW(ui.hwnd_set_autostart, CB_SETCURSEL, auto_sel, 0);
-    }
+    let set_sel = |cb: HWND, idx: usize| {
+        if !cb.is_null() {
+            SendMessageW(cb, CB_SETCURSEL, idx as WPARAM, 0);
+        }
+    };
+    set_sel(ui.hwnd_set_theme, prefs.theme_idx);
+    set_sel(ui.hwnd_set_surface, prefs.surface_idx);
+    set_sel(ui.hwnd_set_backdrop, prefs.backdrop_idx);
+    set_sel(ui.hwnd_set_brand, if prefs.show_brand { 0 } else { 1 });
+    set_sel(ui.hwnd_set_corner, prefs.corner_idx);
+    set_sel(ui.hwnd_set_border, prefs.border_w_idx);
+    set_sel(ui.hwnd_set_font, prefs.font_idx);
+    set_sel(ui.hwnd_set_size, prefs.size_idx);
+    set_sel(ui.hwnd_set_listw, prefs.list_split_idx);
+    set_sel(ui.hwnd_set_maxitems, prefs.max_items_idx);
+    set_sel(ui.hwnd_set_capture_img, if prefs.capture_images { 0 } else { 1 });
+    set_sel(ui.hwnd_set_autopaste, if prefs.auto_paste_expand { 0 } else { 1 });
+    set_sel(ui.hwnd_set_autostart, if is_windows_autostart_enabled() { 1 } else { 0 });
+}
+
+unsafe fn all_settings_combos(ui: &UiHandles) -> [HWND; 13] {
+    [
+        ui.hwnd_set_theme,
+        ui.hwnd_set_surface,
+        ui.hwnd_set_backdrop,
+        ui.hwnd_set_brand,
+        ui.hwnd_set_corner,
+        ui.hwnd_set_border,
+        ui.hwnd_set_font,
+        ui.hwnd_set_size,
+        ui.hwnd_set_listw,
+        ui.hwnd_set_maxitems,
+        ui.hwnd_set_capture_img,
+        ui.hwnd_set_autopaste,
+        ui.hwnd_set_autostart,
+    ]
 }
 
 unsafe fn any_settings_dropdown_open() -> bool {
@@ -1200,15 +1393,7 @@ unsafe fn any_settings_dropdown_open() -> bool {
         return true;
     }
     let Some(ui) = UI.get() else { return false };
-    for &cb in &[
-        ui.hwnd_set_theme,
-        ui.hwnd_set_backdrop,
-        ui.hwnd_set_font,
-        ui.hwnd_set_size,
-        ui.hwnd_set_corner,
-        ui.hwnd_set_listw,
-        ui.hwnd_set_autostart,
-    ] {
+    for cb in all_settings_combos(&ui) {
         if !cb.is_null() && SendMessageW(cb, CB_GETDROPPEDSTATE, 0, 0) != 0 {
             return true;
         }
@@ -1218,15 +1403,7 @@ unsafe fn any_settings_dropdown_open() -> bool {
 
 unsafe fn close_open_dropdown() -> bool {
     let Some(ui) = UI.get() else { return false };
-    for &cb in &[
-        ui.hwnd_set_theme,
-        ui.hwnd_set_backdrop,
-        ui.hwnd_set_font,
-        ui.hwnd_set_size,
-        ui.hwnd_set_corner,
-        ui.hwnd_set_listw,
-        ui.hwnd_set_autostart,
-    ] {
+    for cb in all_settings_combos(&ui) {
         if !cb.is_null() && SendMessageW(cb, CB_GETDROPPEDSTATE, 0, 0) != 0 {
             SendMessageW(cb, CB_SHOWDROPDOWN, 0, 0);
             DROPDOWN_OPEN.set(false);
@@ -1234,6 +1411,67 @@ unsafe fn close_open_dropdown() -> bool {
         }
     }
     false
+}
+
+unsafe fn show_settings_controls_for_tab(ui: &UiHandles, mode: ViewMode) {
+    let in_set = mode == ViewMode::Settings;
+    let cat = SETTINGS_TAB.get();
+
+    let show_nav = if in_set { SW_SHOW } else { SW_HIDE };
+    show_if(ui.hwnd_set_tab_appear, show_nav);
+    show_if(ui.hwnd_set_tab_layout, show_nav);
+    show_if(ui.hwnd_set_tab_behavior, show_nav);
+    show_if(ui.hwnd_set_tab_help, show_nav);
+    show_if(ui.hwnd_set_reset, show_nav);
+    show_if(
+        ui.hwnd_set_status,
+        if in_set && cat != SettingsCategory::Help { SW_SHOW } else { SW_HIDE },
+    );
+
+    let show_appear = if in_set && cat == SettingsCategory::Appear { SW_SHOW } else { SW_HIDE };
+    let show_layout = if in_set && cat == SettingsCategory::Layout { SW_SHOW } else { SW_HIDE };
+    let show_behav = if in_set && cat == SettingsCategory::Behavior { SW_SHOW } else { SW_HIDE };
+    let show_help = if in_set && cat == SettingsCategory::Help { SW_SHOW } else { SW_HIDE };
+
+    for &h in &[
+        ui.hwnd_lbl_theme, ui.hwnd_set_theme,
+        ui.hwnd_lbl_surface, ui.hwnd_set_surface,
+        ui.hwnd_lbl_backdrop, ui.hwnd_set_backdrop,
+        ui.hwnd_lbl_brand, ui.hwnd_set_brand,
+    ] {
+        show_if(h, show_appear);
+    }
+    for &h in &[
+        ui.hwnd_lbl_corner, ui.hwnd_set_corner,
+        ui.hwnd_lbl_border, ui.hwnd_set_border,
+        ui.hwnd_lbl_font, ui.hwnd_set_font,
+        ui.hwnd_lbl_size, ui.hwnd_set_size,
+        ui.hwnd_lbl_listw, ui.hwnd_set_listw,
+    ] {
+        show_if(h, show_layout);
+    }
+    for &h in &[
+        ui.hwnd_lbl_maxitems, ui.hwnd_set_maxitems,
+        ui.hwnd_lbl_capture_img, ui.hwnd_set_capture_img,
+        ui.hwnd_lbl_autopaste, ui.hwnd_set_autopaste,
+        ui.hwnd_lbl_autostart, ui.hwnd_set_autostart,
+    ] {
+        show_if(h, show_behav);
+    }
+    show_if(ui.hwnd_help_title, show_help);
+    show_if(ui.hwnd_help_text, show_help);
+
+    if in_set && !ui.hwnd_set_status.is_null() {
+        let title = match cat {
+            SettingsCategory::Appear => "Appearance & Surface (applies immediately)",
+            SettingsCategory::Layout => "Layout, Corners & Typography (applies immediately)",
+            SettingsCategory::Behavior => "Clipboard History & Expand Behavior",
+            SettingsCategory::Help => "",
+        };
+        if !title.is_empty() {
+            SetWindowTextW(ui.hwnd_set_status, to_wide(title).as_ptr());
+        }
+    }
 }
 
 unsafe fn ensure_settings_controls() {
@@ -1251,28 +1489,53 @@ unsafe fn ensure_settings_controls() {
     let font_names: Vec<&str> = FONT_PRESETS.iter().map(|f| f.0).collect();
     let size_names: Vec<&str> = SIZE_PRESETS.iter().map(|s| s.0).collect();
     let corner_names: Vec<&str> = CORNER_PRESETS.iter().map(|c| c.0).collect();
+    let border_names: Vec<&str> = BORDER_PRESETS.iter().map(|b| b.0).collect();
+    let brand_names: Vec<&str> = BRAND_PRESETS.iter().map(|b| b.0).collect();
     let listw_names: Vec<&str> = LIST_SPLIT_PRESETS.iter().map(|l| l.0).collect();
+    let maxitems_names: Vec<&str> = MAX_ITEMS_PRESETS.iter().map(|m| m.0).collect();
+    let capture_names: Vec<&str> = CAPTURE_IMG_PRESETS.iter().map(|c| c.0).collect();
+    let autopaste_names: Vec<&str> = AUTOPASTE_PRESETS.iter().map(|a| a.0).collect();
     let autostart_names = ["Manual Launch", "Start Silently (Fast)"];
 
     let mk_lbl = |text: &str, id: usize| {
         create_window_simple(0, "STATIC", text, WS_CHILD, 0, 0, 10, 10, hwnd, id, instance)
     };
+    let mk_nav = |text: &str, id: usize| {
+        create_window_simple(0, "BUTTON", text, WS_CHILD | BS_OWNERDRAW, 0, 0, 10, 10, hwnd, id, instance)
+    };
 
-    let hwnd_lbl_theme = mk_lbl("Theme", ID_SET_LBL_THEME);
-    let hwnd_lbl_backdrop = mk_lbl("Transparency", ID_SET_LBL_BACKDROP);
-    let hwnd_lbl_corner = mk_lbl("Corners (px)", ID_SET_LBL_CORNER);
-    let hwnd_lbl_font = mk_lbl("Text Size", ID_SET_LBL_FONT);
-    let hwnd_lbl_size = mk_lbl("Window Size", ID_SET_LBL_SIZE);
-    let hwnd_lbl_listw = mk_lbl("List Width", ID_SET_LBL_LISTW);
-    let hwnd_lbl_autostart = mk_lbl("Auto-Start", ID_SET_LBL_AUTOSTART);
+    ui.hwnd_set_tab_appear = mk_nav("Appearance", ID_SET_TAB_APPEAR);
+    ui.hwnd_set_tab_layout = mk_nav("Layout & Shape", ID_SET_TAB_LAYOUT);
+    ui.hwnd_set_tab_behavior = mk_nav("Clipboard & Expand", ID_SET_TAB_BEHAVIOR);
+    ui.hwnd_set_tab_help = mk_nav("Shortcuts & Help", ID_SET_TAB_HELP);
 
-    let hwnd_set_theme = create_settings_combo(hwnd, ID_SET_THEME_CB, instance, &theme_names, prefs.theme_idx, dark);
-    let hwnd_set_backdrop = create_settings_combo(hwnd, ID_SET_BACKDROP_CB, instance, &backdrop_names, prefs.backdrop_idx, dark);
-    let hwnd_set_corner = create_settings_combo(hwnd, ID_SET_CORNER_CB, instance, &corner_names, prefs.corner_idx, dark);
-    let hwnd_set_font = create_settings_combo(hwnd, ID_SET_FONT_CB, instance, &font_names, prefs.font_idx, dark);
-    let hwnd_set_size = create_settings_combo(hwnd, ID_SET_SIZE_CB, instance, &size_names, prefs.size_idx, dark);
-    let hwnd_set_listw = create_settings_combo(hwnd, ID_SET_LISTW_CB, instance, &listw_names, prefs.list_split_idx, dark);
-    let hwnd_set_autostart = create_settings_combo(
+    ui.hwnd_lbl_theme = mk_lbl("Theme", ID_SET_LBL_THEME);
+    ui.hwnd_lbl_surface = mk_lbl("Surface Look", ID_SET_LBL_SURFACE);
+    ui.hwnd_lbl_backdrop = mk_lbl("Glass Opacity", ID_SET_LBL_BACKDROP);
+    ui.hwnd_lbl_brand = mk_lbl("Header Title", ID_SET_LBL_BRAND);
+    ui.hwnd_lbl_corner = mk_lbl("Corners (px)", ID_SET_LBL_CORNER);
+    ui.hwnd_lbl_border = mk_lbl("Border Width", ID_SET_LBL_BORDER);
+    ui.hwnd_lbl_font = mk_lbl("Text Size", ID_SET_LBL_FONT);
+    ui.hwnd_lbl_size = mk_lbl("Window Size", ID_SET_LBL_SIZE);
+    ui.hwnd_lbl_listw = mk_lbl("List Width", ID_SET_LBL_LISTW);
+    ui.hwnd_lbl_maxitems = mk_lbl("Max Items", ID_SET_LBL_MAXITEMS);
+    ui.hwnd_lbl_capture_img = mk_lbl("Capture Images", ID_SET_LBL_CAPTURE_IMG);
+    ui.hwnd_lbl_autopaste = mk_lbl("Expand Action", ID_SET_LBL_AUTOPASTE);
+    ui.hwnd_lbl_autostart = mk_lbl("Auto-Start", ID_SET_LBL_AUTOSTART);
+
+    ui.hwnd_set_theme = create_settings_combo(hwnd, ID_SET_THEME_CB, instance, &theme_names, prefs.theme_idx, dark);
+    ui.hwnd_set_surface = create_settings_combo(hwnd, ID_SET_SURFACE_CB, instance, &SURFACE_PRESETS, prefs.surface_idx, dark);
+    ui.hwnd_set_backdrop = create_settings_combo(hwnd, ID_SET_BACKDROP_CB, instance, &backdrop_names, prefs.backdrop_idx, dark);
+    ui.hwnd_set_brand = create_settings_combo(hwnd, ID_SET_BRAND_CB, instance, &brand_names, if prefs.show_brand { 0 } else { 1 }, dark);
+    ui.hwnd_set_corner = create_settings_combo(hwnd, ID_SET_CORNER_CB, instance, &corner_names, prefs.corner_idx, dark);
+    ui.hwnd_set_border = create_settings_combo(hwnd, ID_SET_BORDER_CB, instance, &border_names, prefs.border_w_idx, dark);
+    ui.hwnd_set_font = create_settings_combo(hwnd, ID_SET_FONT_CB, instance, &font_names, prefs.font_idx, dark);
+    ui.hwnd_set_size = create_settings_combo(hwnd, ID_SET_SIZE_CB, instance, &size_names, prefs.size_idx, dark);
+    ui.hwnd_set_listw = create_settings_combo(hwnd, ID_SET_LISTW_CB, instance, &listw_names, prefs.list_split_idx, dark);
+    ui.hwnd_set_maxitems = create_settings_combo(hwnd, ID_SET_MAXITEMS_CB, instance, &maxitems_names, prefs.max_items_idx, dark);
+    ui.hwnd_set_capture_img = create_settings_combo(hwnd, ID_SET_CAPTURE_IMG_CB, instance, &capture_names, if prefs.capture_images { 0 } else { 1 }, dark);
+    ui.hwnd_set_autopaste = create_settings_combo(hwnd, ID_SET_AUTOPASTE_CB, instance, &autopaste_names, if prefs.auto_paste_expand { 0 } else { 1 }, dark);
+    ui.hwnd_set_autostart = create_settings_combo(
         hwnd,
         ID_SET_AUTOSTART_CB,
         instance,
@@ -1281,18 +1544,9 @@ unsafe fn ensure_settings_controls() {
         dark,
     );
 
-    let hwnd_set_reset = create_window_simple(
-        0, "BUTTON", "Reset Defaults", WS_CHILD | BS_OWNERDRAW,
-        0, 0, 10, 10, hwnd, ID_SET_RESET_BTN, instance,
-    );
-    let hwnd_set_status = create_window_simple(
-        0, "STATIC", "Appearance & Liquid Glass (applies immediately)", WS_CHILD,
-        0, 0, 10, 10, hwnd, ID_SET_STATUS, instance,
-    );
-    let hwnd_help_title = create_window_simple(
-        0, "STATIC", "Help, Shortcuts & Exact Config", WS_CHILD,
-        0, 0, 10, 10, hwnd, ID_HELP_TITLE, instance,
-    );
+    ui.hwnd_set_reset = mk_nav("Reset Defaults", ID_SET_RESET_BTN);
+    ui.hwnd_set_status = mk_lbl("Appearance & Surface (applies immediately)", ID_SET_STATUS);
+    ui.hwnd_help_title = mk_lbl("Shortcuts, Config & Help", ID_HELP_TITLE);
     let hwnd_help_text = create_window_simple(
         0, "EDIT", "",
         WS_CHILD | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
@@ -1300,25 +1554,8 @@ unsafe fn ensure_settings_controls() {
     );
     SetWindowTextW(hwnd_help_text, to_wide(help_text_body()).as_ptr());
     apply_dark_scrollbar(hwnd_help_text);
-
-    ui.hwnd_set_theme = hwnd_set_theme;
-    ui.hwnd_set_backdrop = hwnd_set_backdrop;
-    ui.hwnd_set_font = hwnd_set_font;
-    ui.hwnd_set_size = hwnd_set_size;
-    ui.hwnd_set_corner = hwnd_set_corner;
-    ui.hwnd_set_listw = hwnd_set_listw;
-    ui.hwnd_set_autostart = hwnd_set_autostart;
-    ui.hwnd_lbl_theme = hwnd_lbl_theme;
-    ui.hwnd_lbl_backdrop = hwnd_lbl_backdrop;
-    ui.hwnd_lbl_font = hwnd_lbl_font;
-    ui.hwnd_lbl_size = hwnd_lbl_size;
-    ui.hwnd_lbl_corner = hwnd_lbl_corner;
-    ui.hwnd_lbl_listw = hwnd_lbl_listw;
-    ui.hwnd_lbl_autostart = hwnd_lbl_autostart;
-    ui.hwnd_set_reset = hwnd_set_reset;
-    ui.hwnd_set_status = hwnd_set_status;
-    ui.hwnd_help_title = hwnd_help_title;
     ui.hwnd_help_text = hwnd_help_text;
+
     UI.set(Some(ui));
     apply_prefs_and_relayout(false);
 }
@@ -1331,6 +1568,8 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
     let (pt_size, base_row_h) = prefs.font_spec();
     let (base_w, base_h) = prefs.size_spec();
     let corner_px = prefs.corner_radius();
+    let bw = prefs.border_width();
+    let use_glass = prefs.is_glass_enabled();
     let sc = |v: i32| scale_px(v, ui.dpi);
 
     ui.palette = pal;
@@ -1361,8 +1600,12 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.brush_sheen = CreateSolidBrush(pal.sheen);
         ui.brush_dark_fg = CreateSolidBrush(pal.dark_fg);
         ui.brush_text = CreateSolidBrush(pal.text);
-        ui.pen_border = CreatePen(PS_SOLID, sc(1).max(1), pal.border);
-        ui.pen_accent = CreatePen(PS_SOLID, sc(2).max(1), pal.accent);
+        ui.pen_border = if bw == 0 {
+            CreatePen(5 /* PS_NULL */, 0, 0)
+        } else {
+            CreatePen(PS_SOLID, sc(bw).max(1), pal.border)
+        };
+        ui.pen_accent = CreatePen(PS_SOLID, sc(bw.max(1) + 1).max(1), pal.accent);
 
         ui.font_ui = make_ui_font("Segoe UI", pt_size, ui.dpi, FW_NORMAL);
         ui.font_bold = make_ui_font("Segoe UI", pt_size, ui.dpi, FW_SEMIBOLD);
@@ -1385,7 +1628,7 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         corner_px,
         pal.is_dark,
         prefs.backdrop_idx,
-        prefs.opacity_pct,
+        if !use_glass { Some(100) } else { prefs.opacity_pct },
     );
     ui.dwm_rounded = dwm_ok;
     if IsWindowVisible(ui.hwnd_main) != 0 {
@@ -1407,14 +1650,17 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
     let gear_w = sc(40);
     let gear_x = win_w - sc(18) - gear_w;
 
+    ShowWindow(ui.hwnd_brand_lbl, if prefs.show_brand { SW_SHOW } else { SW_HIDE });
+    let tabs_x0 = if prefs.show_brand { sc(98) } else { sc(18) };
     MoveWindow(ui.hwnd_brand_lbl, sc(20), sc(21), sc(74), sc(28), 1);
-    MoveWindow(ui.hwnd_btn_history, sc(98), btn_y, sc(80), btn_h, 1);
-    MoveWindow(ui.hwnd_btn_pinned, sc(184), btn_y, sc(76), btn_h, 1);
-    MoveWindow(ui.hwnd_btn_expand, sc(266), btn_y, sc(78), btn_h, 1);
+    MoveWindow(ui.hwnd_btn_history, tabs_x0, btn_y, sc(80), btn_h, 1);
+    MoveWindow(ui.hwnd_btn_pinned, tabs_x0 + sc(86), btn_y, sc(76), btn_h, 1);
+    MoveWindow(ui.hwnd_btn_expand, tabs_x0 + sc(168), btn_y, sc(78), btn_h, 1);
     MoveWindow(ui.hwnd_btn_settings, gear_x, btn_y, gear_w, btn_h, 1);
 
+    let search_left = tabs_x0 + sc(256);
     ui.rc_search = RECT {
-        left: sc(354),
+        left: search_left,
         top: sc(16),
         right: gear_x - sc(10),
         bottom: sc(54),
@@ -1541,60 +1787,91 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         (ui.rc_exp_list.right - ui.rc_exp_list.left) - sc(20),
         (ui.rc_exp_list.bottom - ui.rc_exp_list.top) - sc(20),
     );
-    move_if(ui.hwnd_exp_status, sc(354), sc(24), (gear_x - sc(364)).max(sc(80)), sc(24));
+    move_if(ui.hwnd_exp_status, search_left, sc(24), (gear_x - search_left - sc(10)).max(sc(80)), sc(24));
 
-    // Settings + Help layout (clean label + ComboBox dropdown rows)
+    // Settings + Help layout: left = clean category navigation + Reset; right = spaced dropdowns
     ui.rc_set_left = ui.rc_left;
     ui.rc_set_right = ui.rc_right;
-    let sx = ui.rc_set_left.left + sc(16);
-    let sw = (ui.rc_set_left.right - ui.rc_set_left.left) - sc(32);
-    let sy0 = ui.rc_set_left.top + sc(10);
-    let lbl_w = sc(102);
-    let cb_x = sx + lbl_w + sc(8);
-    let cb_w = (sw - lbl_w - sc(8)).max(sc(110));
-    let row_step = sc(37);
-    let cb_box_h = sc(28);
-    let cb_drop_h = sc(200);
-    let cb_item_h = sc(26);
+    let sx = ui.rc_set_left.left + sc(14);
+    let sw = (ui.rc_set_left.right - ui.rc_set_left.left) - sc(28);
+    let sy0 = ui.rc_set_left.top + sc(14);
+    let nav_h = sc(38);
+    let nav_step = sc(46);
 
-    move_if(ui.hwnd_set_status, sx, sy0, sw, sc(20));
-    for (row_idx, (lbl, cb)) in [
-        (ui.hwnd_lbl_theme, ui.hwnd_set_theme),
-        (ui.hwnd_lbl_backdrop, ui.hwnd_set_backdrop),
-        (ui.hwnd_lbl_corner, ui.hwnd_set_corner),
-        (ui.hwnd_lbl_font, ui.hwnd_set_font),
-        (ui.hwnd_lbl_size, ui.hwnd_set_size),
-        (ui.hwnd_lbl_listw, ui.hwnd_set_listw),
-        (ui.hwnd_lbl_autostart, ui.hwnd_set_autostart),
+    for (idx, nav_btn) in [
+        ui.hwnd_set_tab_appear,
+        ui.hwnd_set_tab_layout,
+        ui.hwnd_set_tab_behavior,
+        ui.hwnd_set_tab_help,
     ]
     .iter()
     .enumerate()
     {
-        let ry = sy0 + sc(25) + (row_idx as i32) * row_step;
-        move_if(*lbl, sx, ry + sc(4), lbl_w, sc(20));
-        if !cb.is_null() {
-            apply_dark_combobox_theme(*cb, pal.is_dark);
-            MoveWindow(*cb, cb_x, ry, cb_w, cb_drop_h, 1);
-            SendMessageW(*cb, CB_SETITEMHEIGHT, (-1isize) as WPARAM, cb_box_h as LPARAM);
-            SendMessageW(*cb, CB_SETITEMHEIGHT, 0, cb_item_h as LPARAM);
-        }
+        move_if(*nav_btn, sx, sy0 + (idx as i32) * nav_step, sw, nav_h);
     }
-    move_if(ui.hwnd_set_reset, sx, sy0 + sc(27) + 7 * row_step, sw, sc(32));
+    move_if(
+        ui.hwnd_set_reset,
+        sx,
+        ui.rc_set_left.bottom - sc(48),
+        sw,
+        sc(34),
+    );
 
-    let hx = ui.rc_set_right.left + sc(16);
-    let hw = (ui.rc_set_right.right - ui.rc_set_right.left) - sc(32);
-    move_if(ui.hwnd_help_title, hx, ui.rc_set_right.top + sc(14), hw, sc(26));
+    let rx = ui.rc_set_right.left + sc(18);
+    let rw = (ui.rc_set_right.right - ui.rc_set_right.left) - sc(36);
+    let ry0 = ui.rc_set_right.top + sc(14);
+    let lbl_w = sc(126);
+    let cb_x = rx + lbl_w + sc(10);
+    let cb_w = (rw - lbl_w - sc(10)).max(sc(130));
+    let row_step = sc(46);
+    let cb_box_h = sc(32);
+    let cb_drop_h = sc(210);
+    let cb_item_h = sc(28);
+
+    move_if(ui.hwnd_set_status, rx, ry0, rw, sc(22));
+    let layout_group_rows = |rows: &[(HWND, HWND)]| {
+        for (idx, &(lbl, cb)) in rows.iter().enumerate() {
+            let ry = ry0 + sc(32) + (idx as i32) * row_step;
+            move_if(lbl, rx, ry + sc(6), lbl_w, sc(22));
+            if !cb.is_null() {
+                apply_dark_combobox_theme(cb, pal.is_dark);
+                MoveWindow(cb, cb_x, ry, cb_w, cb_drop_h, 1);
+                SendMessageW(cb, CB_SETITEMHEIGHT, (-1isize) as WPARAM, cb_box_h as LPARAM);
+                SendMessageW(cb, CB_SETITEMHEIGHT, 0, cb_item_h as LPARAM);
+            }
+        }
+    };
+    layout_group_rows(&[
+        (ui.hwnd_lbl_theme, ui.hwnd_set_theme),
+        (ui.hwnd_lbl_surface, ui.hwnd_set_surface),
+        (ui.hwnd_lbl_backdrop, ui.hwnd_set_backdrop),
+        (ui.hwnd_lbl_brand, ui.hwnd_set_brand),
+    ]);
+    layout_group_rows(&[
+        (ui.hwnd_lbl_corner, ui.hwnd_set_corner),
+        (ui.hwnd_lbl_border, ui.hwnd_set_border),
+        (ui.hwnd_lbl_font, ui.hwnd_set_font),
+        (ui.hwnd_lbl_size, ui.hwnd_set_size),
+        (ui.hwnd_lbl_listw, ui.hwnd_set_listw),
+    ]);
+    layout_group_rows(&[
+        (ui.hwnd_lbl_maxitems, ui.hwnd_set_maxitems),
+        (ui.hwnd_lbl_capture_img, ui.hwnd_set_capture_img),
+        (ui.hwnd_lbl_autopaste, ui.hwnd_set_autopaste),
+        (ui.hwnd_lbl_autostart, ui.hwnd_set_autostart),
+    ]);
+
+    move_if(ui.hwnd_help_title, rx, ry0, rw, sc(26));
     move_if(
         ui.hwnd_help_text,
-        hx,
-        ui.rc_set_right.top + sc(46),
-        hw,
-        (ui.rc_set_right.bottom - ui.rc_set_right.top) - sc(62),
+        rx,
+        ry0 + sc(32),
+        rw,
+        (ui.rc_set_right.bottom - (ry0 + sc(44))).max(sc(80)),
     );
 
     MoveWindow(ui.hwnd_footer, sc(22), win_h - sc(29), win_w - sc(44), sc(22), 1);
 
-    // Push updated fonts
     for &ctrl in &[
         ui.hwnd_search,
         ui.hwnd_list,
@@ -1603,16 +1880,14 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_exp_val,
         ui.hwnd_exp_list,
         ui.hwnd_help_text,
-        ui.hwnd_set_theme,
-        ui.hwnd_set_backdrop,
-        ui.hwnd_set_font,
-        ui.hwnd_set_size,
-        ui.hwnd_set_corner,
-        ui.hwnd_set_listw,
-        ui.hwnd_set_autostart,
     ] {
         if !ctrl.is_null() {
             SendMessageW(ctrl, WM_SETFONT, ui.font_ui as WPARAM, 1);
+        }
+    }
+    for cb in all_settings_combos(&ui) {
+        if !cb.is_null() {
+            SendMessageW(cb, WM_SETFONT, ui.font_ui as WPARAM, 1);
         }
     }
     for &ctrl in &[
@@ -1620,11 +1895,17 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_exp_pipe,
         ui.hwnd_help_title,
         ui.hwnd_lbl_theme,
+        ui.hwnd_lbl_surface,
         ui.hwnd_lbl_backdrop,
+        ui.hwnd_lbl_brand,
+        ui.hwnd_lbl_corner,
+        ui.hwnd_lbl_border,
         ui.hwnd_lbl_font,
         ui.hwnd_lbl_size,
-        ui.hwnd_lbl_corner,
         ui.hwnd_lbl_listw,
+        ui.hwnd_lbl_maxitems,
+        ui.hwnd_lbl_capture_img,
+        ui.hwnd_lbl_autopaste,
         ui.hwnd_lbl_autostart,
     ] {
         if !ctrl.is_null() {
@@ -1653,17 +1934,19 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_pin_btn,
         ui.hwnd_del_btn,
         ui.hwnd_exp_add,
-        ui.hwnd_set_theme,
-        ui.hwnd_set_backdrop,
-        ui.hwnd_set_font,
-        ui.hwnd_set_size,
-        ui.hwnd_set_corner,
-        ui.hwnd_set_listw,
-        ui.hwnd_set_autostart,
+        ui.hwnd_set_tab_appear,
+        ui.hwnd_set_tab_layout,
+        ui.hwnd_set_tab_behavior,
+        ui.hwnd_set_tab_help,
         ui.hwnd_set_reset,
     ] {
         if !ctrl.is_null() {
             InvalidateRect(ctrl, null_ptr(), 1);
+        }
+    }
+    for cb in all_settings_combos(&ui) {
+        if !cb.is_null() {
+            InvalidateRect(cb, null_ptr(), 1);
         }
     }
 }
@@ -1847,12 +2130,22 @@ unsafe fn wnd_proc_inner(
                 }
                 (ID_EXP_ADD, BN_CLICKED) => add_expansion_from_inputs(),
                 (ID_EXP_LIST, LBN_DBLCLK) => trigger_selected_expansion_and_hide(),
+                (ID_SET_TAB_APPEAR, BN_CLICKED) => switch_settings_tab(SettingsCategory::Appear),
+                (ID_SET_TAB_LAYOUT, BN_CLICKED) => switch_settings_tab(SettingsCategory::Layout),
+                (ID_SET_TAB_BEHAVIOR, BN_CLICKED) => switch_settings_tab(SettingsCategory::Behavior),
+                (ID_SET_TAB_HELP, BN_CLICKED) => switch_settings_tab(SettingsCategory::Help),
                 (ID_SET_THEME_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_THEME_CB),
+                (ID_SET_SURFACE_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_SURFACE_CB),
                 (ID_SET_BACKDROP_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_BACKDROP_CB),
+                (ID_SET_BRAND_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_BRAND_CB),
+                (ID_SET_CORNER_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_CORNER_CB),
+                (ID_SET_BORDER_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_BORDER_CB),
                 (ID_SET_FONT_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_FONT_CB),
                 (ID_SET_SIZE_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_SIZE_CB),
-                (ID_SET_CORNER_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_CORNER_CB),
                 (ID_SET_LISTW_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_LISTW_CB),
+                (ID_SET_MAXITEMS_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_MAXITEMS_CB),
+                (ID_SET_CAPTURE_IMG_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_CAPTURE_IMG_CB),
+                (ID_SET_AUTOPASTE_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_AUTOPASTE_CB),
                 (ID_SET_AUTOSTART_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_AUTOSTART_CB),
                 (ID_SET_RESET_BTN, BN_CLICKED) => reset_settings(),
                 _ => {}
@@ -1874,14 +2167,24 @@ unsafe fn wnd_proc_inner(
                 || ctrl == ui.hwnd_pin_btn
                 || ctrl == ui.hwnd_del_btn
                 || ctrl == ui.hwnd_exp_add
+                || ctrl == ui.hwnd_set_tab_appear
+                || ctrl == ui.hwnd_set_tab_layout
+                || ctrl == ui.hwnd_set_tab_behavior
+                || ctrl == ui.hwnd_set_tab_help
                 || ctrl == ui.hwnd_set_status
                 || ctrl == ui.hwnd_help_title
                 || ctrl == ui.hwnd_lbl_theme
+                || ctrl == ui.hwnd_lbl_surface
                 || ctrl == ui.hwnd_lbl_backdrop
+                || ctrl == ui.hwnd_lbl_brand
                 || ctrl == ui.hwnd_lbl_font
                 || ctrl == ui.hwnd_lbl_size
                 || ctrl == ui.hwnd_lbl_corner
+                || ctrl == ui.hwnd_lbl_border
                 || ctrl == ui.hwnd_lbl_listw
+                || ctrl == ui.hwnd_lbl_maxitems
+                || ctrl == ui.hwnd_lbl_capture_img
+                || ctrl == ui.hwnd_lbl_autopaste
                 || ctrl == ui.hwnd_lbl_autostart
                 || ctrl == ui.hwnd_set_reset
             {
@@ -1923,15 +2226,39 @@ unsafe fn wnd_proc_inner(
     }
 }
 
+unsafe fn switch_settings_tab(cat: SettingsCategory) {
+    SETTINGS_TAB.set(cat);
+    if let Some(ui) = UI.get() {
+        show_settings_controls_for_tab(&ui, ViewMode::Settings);
+        for &btn in &[
+            ui.hwnd_set_tab_appear,
+            ui.hwnd_set_tab_layout,
+            ui.hwnd_set_tab_behavior,
+            ui.hwnd_set_tab_help,
+        ] {
+            if !btn.is_null() {
+                InvalidateRect(btn, null_ptr(), 1);
+            }
+        }
+        InvalidateRect(ui.hwnd_main, null_ptr(), 1);
+    }
+}
+
 unsafe fn on_settings_combo_changed(ctrl_id: usize) {
     let Some(ui) = UI.get() else { return };
     let cb = match ctrl_id {
         ID_SET_THEME_CB => ui.hwnd_set_theme,
+        ID_SET_SURFACE_CB => ui.hwnd_set_surface,
         ID_SET_BACKDROP_CB => ui.hwnd_set_backdrop,
+        ID_SET_BRAND_CB => ui.hwnd_set_brand,
+        ID_SET_CORNER_CB => ui.hwnd_set_corner,
+        ID_SET_BORDER_CB => ui.hwnd_set_border,
         ID_SET_FONT_CB => ui.hwnd_set_font,
         ID_SET_SIZE_CB => ui.hwnd_set_size,
-        ID_SET_CORNER_CB => ui.hwnd_set_corner,
         ID_SET_LISTW_CB => ui.hwnd_set_listw,
+        ID_SET_MAXITEMS_CB => ui.hwnd_set_maxitems,
+        ID_SET_CAPTURE_IMG_CB => ui.hwnd_set_capture_img,
+        ID_SET_AUTOPASTE_CB => ui.hwnd_set_autopaste,
         ID_SET_AUTOSTART_CB => ui.hwnd_set_autostart,
         _ => return,
     };
@@ -1959,9 +2286,19 @@ unsafe fn on_settings_combo_changed(ctrl_id: usize) {
     let mut prefs = PREFS.get();
     match ctrl_id {
         ID_SET_THEME_CB => prefs.theme_idx = sel % palettes().len(),
+        ID_SET_SURFACE_CB => prefs.surface_idx = sel % SURFACE_PRESETS.len(),
         ID_SET_BACKDROP_CB => {
             prefs.backdrop_idx = sel % BACKDROP_PRESETS.len();
             prefs.opacity_pct = None;
+        }
+        ID_SET_BRAND_CB => prefs.show_brand = sel == 0,
+        ID_SET_CORNER_CB => {
+            prefs.corner_idx = sel % CORNER_PRESETS.len();
+            prefs.custom_corner_px = None;
+        }
+        ID_SET_BORDER_CB => {
+            prefs.border_w_idx = sel % BORDER_PRESETS.len();
+            prefs.custom_border_px = None;
         }
         ID_SET_FONT_CB => {
             prefs.font_idx = sel % FONT_PRESETS.len();
@@ -1972,21 +2309,30 @@ unsafe fn on_settings_combo_changed(ctrl_id: usize) {
             prefs.custom_win_w = None;
             prefs.custom_win_h = None;
         }
-        ID_SET_CORNER_CB => {
-            prefs.corner_idx = sel % CORNER_PRESETS.len();
-            prefs.custom_corner_px = None;
-        }
         ID_SET_LISTW_CB => {
             prefs.list_split_idx = sel % LIST_SPLIT_PRESETS.len();
             prefs.custom_list_pct = None;
         }
+        ID_SET_MAXITEMS_CB => {
+            prefs.max_items_idx = sel % MAX_ITEMS_PRESETS.len();
+            let _ = STATE.with(|s| {
+                if let Ok(mut g) = s.try_borrow_mut() {
+                    if let Some(ref mut st) = *g {
+                        st.dirty_history = true;
+                        st.dirty_pinned = true;
+                    }
+                }
+            });
+        }
+        ID_SET_CAPTURE_IMG_CB => prefs.capture_images = sel == 0,
+        ID_SET_AUTOPASTE_CB => prefs.auto_paste_expand = sel == 0,
         _ => {}
     }
     prefs.save();
     PREFS.set(prefs);
     apply_prefs_and_relayout(true);
     if !ui.hwnd_set_status.is_null() {
-        SetWindowTextW(ui.hwnd_set_status, to_wide("Saved UI preferences!").as_ptr());
+        SetWindowTextW(ui.hwnd_set_status, to_wide("Saved & applied immediately!").as_ptr());
     }
 }
 
@@ -2029,12 +2375,17 @@ unsafe fn paint_main_window(hwnd: HWND) {
     let mut client = RECT::default();
     GetClientRect(hwnd, &mut client);
     let pal = ui.palette;
-    fill_vertical_gradient(hdc, &client, pal.bg, pal.bg_bot);
-
     let prefs = PREFS.get();
+    let use_glass = prefs.is_glass_enabled();
+    if use_glass {
+        fill_vertical_gradient(hdc, &client, pal.bg, pal.bg_bot);
+    } else {
+        FillRect(hdc, &client, ui.brush_bg);
+    }
+
     let corner_px = prefs.corner_radius();
     let r_outer = if corner_px > 0 { scale_px(corner_px * 2, ui.dpi) } else { 0 };
-    if !ui.dwm_rounded && corner_px > 0 {
+    if !ui.dwm_rounded && corner_px > 0 && prefs.border_width() > 0 {
         let border_rc = RECT {
             left: 1,
             top: 1,
@@ -2042,7 +2393,7 @@ unsafe fn paint_main_window(hwnd: HWND) {
             bottom: client.bottom - 1,
         };
         let null_brush = GetStockObject(NULL_BRUSH);
-        fill_round_rect(hdc, &border_rc, r_outer, null_brush, ui.pen_accent);
+        fill_round_rect(hdc, &border_rc, r_outer, null_brush, ui.pen_border);
     }
 
     let r_card = if corner_px > 0 {
@@ -2057,10 +2408,11 @@ unsafe fn paint_main_window(hwnd: HWND) {
     };
 
     let draw_panel_card = |rc: &RECT| {
-        draw_glass_surface(
+        draw_surface(
             hdc,
             rc,
             r_card,
+            use_glass,
             ui.brush_panel,
             ui.pen_border,
             pal.card_top,
@@ -2069,10 +2421,11 @@ unsafe fn paint_main_window(hwnd: HWND) {
         );
     };
     let draw_input_pill = |rc: &RECT| {
-        draw_glass_surface(
+        draw_surface(
             hdc,
             rc,
             r_input,
+            use_glass,
             ui.brush_input,
             ui.pen_border,
             pal.input,
@@ -2125,10 +2478,11 @@ unsafe fn draw_owner_combo(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
         FillRect(hdc, &dis.rcItem, ui.brush_panel);
         let corner_px = prefs.corner_radius();
         let r = if corner_px > 0 { scale_px((corner_px / 2).clamp(4, 12), ui.dpi) } else { 2 };
-        draw_glass_surface(
+        draw_surface(
             hdc,
             &dis.rcItem,
             r,
+            prefs.is_glass_enabled(),
             ui.brush_input,
             ui.pen_border,
             pal.btn_top,
@@ -2191,6 +2545,7 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
     let prefs = PREFS.get();
     let pal = ui.palette;
 
+    let cat = SETTINGS_TAB.get();
     let (label, is_active, outer_brush): (&str, bool, HBRUSH) = match id {
         ID_BTN_HISTORY => ("History", mode == ViewMode::History, ui.brush_bg),
         ID_BTN_PINNED => ("Pinned", mode == ViewMode::Pinned, ui.brush_bg),
@@ -2205,7 +2560,11 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
             (if pinned { "Pinned" } else { "Pin" }, pinned, ui.brush_panel)
         }
         ID_DEL_BTN => ("Delete", false, ui.brush_panel),
-        ID_SET_RESET_BTN => ("Reset Defaults", true, ui.brush_panel),
+        ID_SET_TAB_APPEAR => ("Appearance", cat == SettingsCategory::Appear, ui.brush_panel),
+        ID_SET_TAB_LAYOUT => ("Layout & Shape", cat == SettingsCategory::Layout, ui.brush_panel),
+        ID_SET_TAB_BEHAVIOR => ("Clipboard & Expand", cat == SettingsCategory::Behavior, ui.brush_panel),
+        ID_SET_TAB_HELP => ("Shortcuts & Help", cat == SettingsCategory::Help, ui.brush_panel),
+        ID_SET_RESET_BTN => ("Reset Defaults", false, ui.brush_panel),
         _ => ("", false, ui.brush_bg),
     };
 
@@ -2218,7 +2577,17 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
     } else {
         (ui.brush_btn, ui.pen_border, pal.btn_top, pal.btn_bot)
     };
-    draw_glass_surface(hdc, &dis.rcItem, r, fill, pen, top_c, bot_c, ui.brush_sheen);
+    draw_surface(
+        hdc,
+        &dis.rcItem,
+        r,
+        prefs.is_glass_enabled(),
+        fill,
+        pen,
+        top_c,
+        bot_c,
+        ui.brush_sheen,
+    );
 
     let old_font = SelectObject(hdc, ui.font_bold);
     SetBkMode(hdc, TRANSPARENT);
@@ -2284,23 +2653,26 @@ unsafe fn draw_owner_list_row(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
     };
 
     let corner_px = prefs.corner_radius();
+    let use_glass = prefs.is_glass_enabled();
     let r = if corner_px > 0 { scale_px((corner_px * 2 / 3).clamp(4, 16), ui.dpi) } else { 2 };
     if selected {
-        draw_glass_surface(
+        draw_surface(
             hdc,
             &pill,
             r,
+            use_glass,
             ui.brush_accent,
             ui.pen_accent,
             pal.accent,
             pal.accent_bot,
             ui.brush_sheen,
         );
-    } else {
-        draw_glass_surface(
+    } else if use_glass {
+        draw_surface(
             hdc,
             &pill,
             r,
+            true,
             ui.brush_btn,
             ui.pen_border,
             pal.btn_top,
@@ -2384,11 +2756,13 @@ unsafe fn img_preview_proc_inner(
                 return;
             }
 
-            let box_w = (rc.right - rc.left).max(1) as f64;
-            let box_h = (rc.bottom - rc.top).max(1) as f64;
+            let pad = UI.get().map(|u| scale_px(6, u.dpi)).unwrap_or(6);
+            let box_w = ((rc.right - rc.left) - pad * 2).max(1) as f64;
+            let box_h = ((rc.bottom - rc.top) - pad * 2).max(1) as f64;
+            let max_scale = if frame.width <= 160 && frame.height <= 160 { 2.5 } else { 1.0 };
             let scale = (box_w / frame.width as f64)
                 .min(box_h / frame.height as f64)
-                .min(1.0);
+                .min(max_scale);
             let dst_w = ((frame.width as f64) * scale).round().max(1.0) as i32;
             let dst_h = ((frame.height as f64) * scale).round().max(1.0) as i32;
             let dst_x = rc.left + ((rc.right - rc.left) - dst_w) / 2;
@@ -2397,19 +2771,19 @@ unsafe fn img_preview_proc_inner(
             if let Some(ui) = UI.get() {
                 if dst_y > rc.top {
                     let top_r = RECT { left: rc.left, top: rc.top, right: rc.right, bottom: dst_y };
-                    FillRect(hdc, &top_r, ui.brush_panel);
+                    FillRect(hdc, &top_r, ui.brush_input);
                 }
                 if dst_y + dst_h < rc.bottom {
                     let bot_r = RECT { left: rc.left, top: dst_y + dst_h, right: rc.right, bottom: rc.bottom };
-                    FillRect(hdc, &bot_r, ui.brush_panel);
+                    FillRect(hdc, &bot_r, ui.brush_input);
                 }
                 if dst_x > rc.left {
                     let left_r = RECT { left: rc.left, top: dst_y, right: dst_x, bottom: dst_y + dst_h };
-                    FillRect(hdc, &left_r, ui.brush_panel);
+                    FillRect(hdc, &left_r, ui.brush_input);
                 }
                 if dst_x + dst_w < rc.right {
                     let right_r = RECT { left: dst_x + dst_w, top: dst_y, right: rc.right, bottom: dst_y + dst_h };
-                    FillRect(hdc, &right_r, ui.brush_panel);
+                    FillRect(hdc, &right_r, ui.brush_input);
                 }
             }
 
@@ -2447,12 +2821,22 @@ unsafe fn img_preview_proc_inner(
                 DIB_RGB_COLORS,
                 SRCCOPY,
             );
+            if let Some(ui) = UI.get() {
+                let frame_rc = RECT {
+                    left: dst_x - 1,
+                    top: dst_y - 1,
+                    right: dst_x + dst_w + 1,
+                    bottom: dst_y + dst_h + 1,
+                };
+                let null_b = GetStockObject(NULL_BRUSH);
+                fill_round_rect(hdc, &frame_rc, 2, null_b, ui.pen_border);
+            }
             drew_frame = true;
         });
 
         if !drew_frame {
             if let Some(ui) = UI.get() {
-                FillRect(hdc, &rc, ui.brush_panel);
+                FillRect(hdc, &rc, ui.brush_input);
             }
         }
 
@@ -2532,6 +2916,13 @@ unsafe extern "system" fn list_proc(
         if msg == WM_KEYDOWN && handle_shared_key(wparam as i32) {
             return 0;
         }
+        if msg == WM_RBUTTONDOWN {
+            if let Some(idx) = hit_test_list_row(hwnd) {
+                SendMessageW(hwnd, LB_SETCURSEL, idx as WPARAM, 0);
+                update_preview();
+            }
+            return 0;
+        }
         if msg == WM_RBUTTONUP {
             if let Some(idx) = hit_test_list_row(hwnd) {
                 delete_at_index(idx);
@@ -2575,6 +2966,11 @@ unsafe extern "system" fn exp_list_proc(
                 }
                 return 0;
             }
+        } else if msg == WM_RBUTTONDOWN {
+            if let Some(idx) = hit_test_list_row(hwnd) {
+                SendMessageW(hwnd, LB_SETCURSEL, idx as WPARAM, 0);
+            }
+            return 0;
         } else if msg == WM_RBUTTONUP {
             if let Some(idx) = hit_test_list_row(hwnd) {
                 delete_expansion_at_index(idx);
@@ -2832,16 +3228,27 @@ unsafe fn on_clipboard_update(hwnd: HWND) {
         return;
     };
 
+    let allow_img = PREFS.get().capture_images;
     let prepared = match captured {
         ClipboardContent::Text(t) => PreparedCapture::Text(t),
-        ClipboardContent::Blob { mime, bytes } => PreparedCapture::Blob { mime, bytes },
-        ClipboardContent::Dib(dib) => match dib_to_png(&dib) {
-            Some(png) => PreparedCapture::Blob {
-                mime: "image/png".to_string(),
-                bytes: png,
-            },
-            None => return,
-        },
+        ClipboardContent::Blob { mime, bytes } => {
+            if !allow_img {
+                return;
+            }
+            PreparedCapture::Blob { mime, bytes }
+        }
+        ClipboardContent::Dib(dib) => {
+            if !allow_img {
+                return;
+            }
+            match dib_to_png(&dib) {
+                Some(png) => PreparedCapture::Blob {
+                    mime: "image/png".to_string(),
+                    bytes: png,
+                },
+                None => return,
+            }
+        }
     };
 
     let mut refresh_needed = false;
@@ -2939,7 +3346,6 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
 
     let show_hist = if matches!(mode, ViewMode::History | ViewMode::Pinned) { SW_SHOW } else { SW_HIDE };
     let show_exp = if mode == ViewMode::Expand { SW_SHOW } else { SW_HIDE };
-    let show_set = if mode == ViewMode::Settings { SW_SHOW } else { SW_HIDE };
 
     ShowWindow(ui.hwnd_search, show_hist);
     ShowWindow(ui.hwnd_list, show_hist);
@@ -2959,24 +3365,7 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
     show_if(ui.hwnd_exp_list, show_exp);
     show_if(ui.hwnd_exp_status, show_exp);
 
-    show_if(ui.hwnd_set_theme, show_set);
-    show_if(ui.hwnd_set_backdrop, show_set);
-    show_if(ui.hwnd_set_font, show_set);
-    show_if(ui.hwnd_set_size, show_set);
-    show_if(ui.hwnd_set_corner, show_set);
-    show_if(ui.hwnd_set_listw, show_set);
-    show_if(ui.hwnd_set_autostart, show_set);
-    show_if(ui.hwnd_lbl_theme, show_set);
-    show_if(ui.hwnd_lbl_backdrop, show_set);
-    show_if(ui.hwnd_lbl_font, show_set);
-    show_if(ui.hwnd_lbl_size, show_set);
-    show_if(ui.hwnd_lbl_corner, show_set);
-    show_if(ui.hwnd_lbl_listw, show_set);
-    show_if(ui.hwnd_lbl_autostart, show_set);
-    show_if(ui.hwnd_set_reset, show_set);
-    show_if(ui.hwnd_set_status, show_set);
-    show_if(ui.hwnd_help_title, show_set);
-    show_if(ui.hwnd_help_text, show_set);
+    show_settings_controls_for_tab(&ui, mode);
 
     match mode {
         ViewMode::History | ViewMode::Pinned => {
@@ -3041,7 +3430,7 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
         ViewMode::Settings => {
             SetWindowTextW(
                 ui.hwnd_footer,
-                to_wide("Select options from dropdowns  •  Changes apply & save immediately  •  Esc: Close").as_ptr(),
+                to_wide("Pick a category on the left  •  Changes apply & save immediately  •  Esc: Close").as_ptr(),
             );
         }
     }
@@ -3136,10 +3525,11 @@ unsafe fn refresh_list(preserve_idx: i32) {
             }
         }
 
+        let max_items = PREFS.get().max_items();
         let filter = ListFilter {
             pinned: if permanent_only { Some(true) } else { None },
             kind: None,
-            limit: if q_trim.is_empty() { 50 } else { 100 },
+            limit: if q_trim.is_empty() { max_items } else { max_items.max(100) },
             offset: 0,
         };
         let entries = if q_trim.is_empty() {
@@ -3223,7 +3613,7 @@ unsafe fn update_preview() {
             }
             ListRow::Entry(summary) => {
                 st.current_is_pinned = summary.is_pinned;
-                let meta = format!("{}  •  {} B  •  Copy only", summary.mime_type, summary.byte_size);
+                let meta = format!("{}  •  {}  •  Copy only", summary.mime_type, format_bytes(summary.byte_size));
                 let full_opt = st.store.as_ref().and_then(|store| store.get_entry(summary.id).ok());
                 if matches!(summary.kind, EntryKind::Image | EntryKind::Gif) {
                     if let Some(ref full) = full_opt {
@@ -3547,12 +3937,17 @@ unsafe fn trigger_selected_expansion_and_hide() {
         Some((text, delay, prev))
     });
 
+    let allow_paste = PREFS.get().auto_paste_expand;
     if let Some((text, delay, prev)) = payload {
         hide_popup();
-        restore_foreground(prev);
+        if allow_paste {
+            restore_foreground(prev);
+        }
         write_clipboard_text(ui.hwnd_main, &text);
-        std::thread::sleep(Duration::from_millis(delay.max(60)));
-        send_ctrl_v();
+        if allow_paste {
+            std::thread::sleep(Duration::from_millis(delay.max(60)));
+            send_ctrl_v();
+        }
     }
 }
 
@@ -3603,10 +3998,10 @@ unsafe fn copy_selected_and_hide() {
             ListRow::Expansion(exp) => {
                 let h = compute_hash("text/plain;charset=utf-8", exp.replacement.as_bytes());
                 st.last_restored_hashes.push((h, now));
-                // Auto-paste only for Expand entries.
+                // Auto-paste only for Expand entries (when enabled in Settings).
                 Some(CopyPayload::Text {
                     text: exp.replacement,
-                    auto_paste: true,
+                    auto_paste: PREFS.get().auto_paste_expand,
                     delay_ms,
                     prev,
                 })
