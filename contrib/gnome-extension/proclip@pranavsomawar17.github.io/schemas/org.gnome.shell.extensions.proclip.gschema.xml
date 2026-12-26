@@ -92,8 +92,83 @@
         <choice value='subtle'/>
         <choice value='square'/>
       </choices>
-      <summary>Corner style</summary>
-      <description>Border radius style for the ProClip popup card.</description>
+      <summary>Corner style preset</summary>
+      <description>Legacy border radius style preset for the ProClip popup card.</description>
+    </key>
+
+    <key name="glass-opacity" type="i">
+      <default>82</default>
+      <range min="35" max="100"/>
+      <summary>Glass opacity percentage</summary>
+      <description>Popup background opacity (35% very transparent Liquid Glass to 100% solid).</description>
+    </key>
+
+    <key name="corner-radius" type="i">
+      <default>18</default>
+      <range min="0" max="36"/>
+      <summary>Corner radius in pixels</summary>
+      <description>Exact outer border radius of the popup card in pixels (inner cards scale proportionally).</description>
+    </key>
+
+    <key name="popup-width" type="i">
+      <default>900</default>
+      <range min="560" max="1360"/>
+      <summary>Popup width in pixels</summary>
+      <description>Exact width of the ProClip popup window.</description>
+    </key>
+
+    <key name="popup-height" type="i">
+      <default>540</default>
+      <range min="340" max="900"/>
+      <summary>Popup height in pixels</summary>
+      <description>Exact height of the ProClip popup window.</description>
+    </key>
+
+    <key name="list-width" type="i">
+      <default>340</default>
+      <range min="220" max="560"/>
+      <summary>List column width in pixels</summary>
+      <description>Width of the left clipboard history list pane.</description>
+    </key>
+
+    <key name="font-size-px" type="i">
+      <default>13</default>
+      <range min="10" max="20"/>
+      <summary>Font size in pixels</summary>
+      <description>Base typography size for list items and preview text.</description>
+    </key>
+
+    <key name="border-width" type="i">
+      <default>2</default>
+      <range min="0" max="4"/>
+      <summary>Outer border width</summary>
+      <description>Thickness of the outer specular glass border in pixels.</description>
+    </key>
+
+    <key name="border-opacity" type="i">
+      <default>55</default>
+      <range min="0" max="100"/>
+      <summary>Border glow opacity</summary>
+      <description>Intensity of the luminous glass border around the popup and selected item.</description>
+    </key>
+
+    <key name="show-line-numbers" type="b">
+      <default>true</default>
+      <summary>Show line numbers in preview</summary>
+      <description>Display line numbers inside the text preview panel.</description>
+    </key>
+
+    <key name="show-brand-title" type="b">
+      <default>true</default>
+      <summary>Show ProClip header title</summary>
+      <description>Display the ProClip icon and title on the left of the header bar.</description>
+    </key>
+
+    <key name="backdrop-dim-opacity" type="i">
+      <default>35</default>
+      <range min="0" max="80"/>
+      <summary>Backdrop dim intensity</summary>
+      <description>Opacity percentage of the dimmed backdrop behind the popup.</description>
     </key>
 
     <key name="show-indicator" type="b">

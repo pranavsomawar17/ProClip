@@ -48,6 +48,9 @@ const ID_PIN_BTN: usize = 108;
 const ID_PREVIEW: usize = 109;
 const ID_IMG_PREVIEW: usize = 110;
 const ID_FOOTER: usize = 111;
+const ID_BRAND_LBL: usize = 112;
+const ID_COPY_BTN: usize = 113;
+const ID_DEL_BTN: usize = 114;
 
 const ID_EXP_KEY: usize = 201;
 const ID_EXP_PIPE: usize = 202;
@@ -61,17 +64,19 @@ const ID_SET_BACKDROP_CB: usize = 302;
 const ID_SET_FONT_CB: usize = 303;
 const ID_SET_SIZE_CB: usize = 304;
 const ID_SET_CORNER_CB: usize = 305;
-const ID_SET_AUTOSTART_CB: usize = 306;
-const ID_SET_RESET_BTN: usize = 307;
-const ID_SET_STATUS: usize = 308;
-const ID_HELP_TITLE: usize = 309;
-const ID_HELP_TEXT: usize = 310;
-const ID_SET_LBL_THEME: usize = 311;
-const ID_SET_LBL_BACKDROP: usize = 312;
-const ID_SET_LBL_FONT: usize = 313;
-const ID_SET_LBL_SIZE: usize = 314;
-const ID_SET_LBL_CORNER: usize = 315;
-const ID_SET_LBL_AUTOSTART: usize = 316;
+const ID_SET_LISTW_CB: usize = 306;
+const ID_SET_AUTOSTART_CB: usize = 307;
+const ID_SET_RESET_BTN: usize = 308;
+const ID_SET_STATUS: usize = 309;
+const ID_HELP_TITLE: usize = 310;
+const ID_HELP_TEXT: usize = 311;
+const ID_SET_LBL_THEME: usize = 312;
+const ID_SET_LBL_BACKDROP: usize = 313;
+const ID_SET_LBL_FONT: usize = 314;
+const ID_SET_LBL_SIZE: usize = 315;
+const ID_SET_LBL_CORNER: usize = 316;
+const ID_SET_LBL_LISTW: usize = 317;
+const ID_SET_LBL_AUTOSTART: usize = 318;
 
 const VK_J: i32 = 0x4A;
 const VK_E: i32 = 0x45;
@@ -145,16 +150,16 @@ fn palettes() -> [ThemePalette; 7] {
         make_palette(
             "Liquid Obsidian",
             true,
-            rgb(20, 22, 31),
-            rgb(31, 35, 49),
-            rgb(24, 28, 40),
-            rgb(42, 47, 66),
-            rgb(78, 90, 122),
-            rgb(122, 168, 248),
-            rgb(236, 241, 250),
-            rgb(154, 166, 194),
-            rgb(14, 18, 28),
-            rgb(244, 208, 128),
+            rgb(15, 22, 38),
+            rgb(23, 33, 54),
+            rgb(11, 17, 32),
+            rgb(28, 39, 63),
+            rgb(62, 118, 182),
+            rgb(36, 164, 232),
+            rgb(232, 241, 255),
+            rgb(139, 163, 199),
+            rgb(255, 255, 255),
+            rgb(251, 191, 36),
         ),
         make_palette(
             "Kanagawa Dark",
@@ -243,37 +248,75 @@ fn palettes() -> [ThemePalette; 7] {
     ]
 }
 
-const FONT_PRESETS: [(&str, i32, i32); 4] = [
-    ("Compact (11pt)", 11, 38),
-    ("Default (12pt)", 12, 42),
-    ("Large (14pt)", 14, 48),
-    ("XL (16pt)", 16, 54),
+const FONT_PRESETS: [(&str, i32, i32); 5] = [
+    ("11 pt (Compact)", 11, 38),
+    ("12 pt (Default)", 12, 42),
+    ("13 pt (Comfortable)", 13, 45),
+    ("14 pt (Large)", 14, 48),
+    ("16 pt (XL)", 16, 54),
 ];
 
-const SIZE_PRESETS: [(&str, i32, i32); 3] = [
-    ("Compact (820x500)", 820, 500),
-    ("Default (900x560)", 900, 560),
-    ("Wide (1040x640)", 1040, 640),
+const SIZE_PRESETS: [(&str, i32, i32); 4] = [
+    ("780 x 480 (Compact)", 780, 480),
+    ("900 x 560 (Default)", 900, 560),
+    ("1040 x 640 (Large)", 1040, 640),
+    ("1160 x 700 (Wide)", 1160, 700),
+];
+
+const CORNER_PRESETS: [(&str, i32); 6] = [
+    ("18 px (Liquid Glass)", 18),
+    ("24 px (Ultra Curved)", 24),
+    ("12 px (Rounded)", 12),
+    ("6 px (Subtle)", 6),
+    ("28 px (Pill Curve)", 28),
+    ("0 px (Square)", 0),
+];
+
+const LIST_SPLIT_PRESETS: [(&str, i32); 4] = [
+    ("42% (Balanced)", 42),
+    ("34% (Compact)", 34),
+    ("30% (Narrow)", 30),
+    ("48% (Wide)", 48),
 ];
 
 #[derive(Copy, Clone)]
 struct UiPrefs {
     theme_idx: usize,
     backdrop_idx: usize,
+    opacity_pct: Option<u8>,
     font_idx: usize,
+    custom_font_pt: Option<i32>,
     size_idx: usize,
-    curved: bool,
+    custom_win_w: Option<i32>,
+    custom_win_h: Option<i32>,
+    corner_idx: usize,
+    custom_corner_px: Option<i32>,
+    list_split_idx: usize,
+    custom_list_pct: Option<i32>,
+}
+
+impl UiPrefs {
+    const fn const_default() -> Self {
+        Self {
+            theme_idx: 0,
+            backdrop_idx: 0,
+            opacity_pct: None,
+            font_idx: 1,
+            custom_font_pt: None,
+            size_idx: 1,
+            custom_win_w: None,
+            custom_win_h: None,
+            corner_idx: 0,
+            custom_corner_px: None,
+            list_split_idx: 0,
+            custom_list_pct: None,
+        }
+    }
 }
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self {
-            theme_idx: 0,
-            backdrop_idx: 0,
-            font_idx: 1,
-            size_idx: 1,
-            curved: true,
-        }
+        Self::const_default()
     }
 }
 
@@ -302,9 +345,19 @@ impl UiPrefs {
                             p.backdrop_idx = n % BACKDROP_PRESETS.len();
                         }
                     }
+                    "opacity_pct" => {
+                        if let Ok(n) = v.parse::<u8>() {
+                            p.opacity_pct = Some(n.clamp(35, 100));
+                        }
+                    }
                     "font" => {
                         if let Ok(n) = v.parse::<usize>() {
                             p.font_idx = n % FONT_PRESETS.len();
+                        }
+                    }
+                    "font_pt" => {
+                        if let Ok(n) = v.parse::<i32>() {
+                            p.custom_font_pt = Some(n.clamp(9, 22));
                         }
                     }
                     "size" => {
@@ -312,8 +365,40 @@ impl UiPrefs {
                             p.size_idx = n % SIZE_PRESETS.len();
                         }
                     }
+                    "win_width" => {
+                        if let Ok(n) = v.parse::<i32>() {
+                            p.custom_win_w = Some(n.clamp(560, 1600));
+                        }
+                    }
+                    "win_height" => {
+                        if let Ok(n) = v.parse::<i32>() {
+                            p.custom_win_h = Some(n.clamp(340, 1000));
+                        }
+                    }
+                    "corner" => {
+                        if let Ok(n) = v.parse::<usize>() {
+                            p.corner_idx = n % CORNER_PRESETS.len();
+                        }
+                    }
+                    "corner_radius" => {
+                        if let Ok(n) = v.parse::<i32>() {
+                            p.custom_corner_px = Some(n.clamp(0, 36));
+                        }
+                    }
+                    "list_split" => {
+                        if let Ok(n) = v.parse::<usize>() {
+                            p.list_split_idx = n % LIST_SPLIT_PRESETS.len();
+                        }
+                    }
+                    "list_pct" => {
+                        if let Ok(n) = v.parse::<i32>() {
+                            p.custom_list_pct = Some(n.clamp(25, 65));
+                        }
+                    }
                     "curved" => {
-                        p.curved = v != "0" && v != "false";
+                        if v == "0" || v == "false" {
+                            p.corner_idx = 5;
+                        }
                     }
                     _ => {}
                 }
@@ -327,14 +412,30 @@ impl UiPrefs {
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let content = format!(
-                "theme={}\nbackdrop={}\nfont={}\nsize={}\ncurved={}\n",
+            let mut content = format!(
+                "theme={}\nbackdrop={}\nfont={}\nsize={}\ncorner={}\nlist_split={}\n",
                 self.theme_idx,
                 self.backdrop_idx,
                 self.font_idx,
                 self.size_idx,
-                if self.curved { 1 } else { 0 }
+                self.corner_idx,
+                self.list_split_idx,
             );
+            if let Some(pct) = self.opacity_pct {
+                content.push_str(&format!("opacity_pct={pct}\n"));
+            }
+            if let Some(pt) = self.custom_font_pt {
+                content.push_str(&format!("font_pt={pt}\n"));
+            }
+            if let (Some(w), Some(h)) = (self.custom_win_w, self.custom_win_h) {
+                content.push_str(&format!("win_width={w}\nwin_height={h}\n"));
+            }
+            if let Some(cr) = self.custom_corner_px {
+                content.push_str(&format!("corner_radius={cr}\n"));
+            }
+            if let Some(lp) = self.custom_list_pct {
+                content.push_str(&format!("list_pct={lp}\n"));
+            }
             let _ = std::fs::write(path, content);
         }
     }
@@ -343,12 +444,34 @@ impl UiPrefs {
         palettes()[self.theme_idx % palettes().len()]
     }
 
-    fn font_spec(self) -> (&'static str, i32, i32) {
-        FONT_PRESETS[self.font_idx % FONT_PRESETS.len()]
+    fn font_spec(self) -> (i32, i32) {
+        if let Some(pt) = self.custom_font_pt {
+            let pt = pt.clamp(9, 22);
+            (pt, (pt * 3 + 6).max(34))
+        } else {
+            let (_, pt, row_h) = FONT_PRESETS[self.font_idx % FONT_PRESETS.len()];
+            (pt, row_h)
+        }
     }
 
-    fn size_spec(self) -> (&'static str, i32, i32) {
-        SIZE_PRESETS[self.size_idx % SIZE_PRESETS.len()]
+    fn size_spec(self) -> (i32, i32) {
+        let (_, dw, dh) = SIZE_PRESETS[self.size_idx % SIZE_PRESETS.len()];
+        (
+            self.custom_win_w.unwrap_or(dw).clamp(560, 1600),
+            self.custom_win_h.unwrap_or(dh).clamp(340, 1000),
+        )
+    }
+
+    fn corner_radius(self) -> i32 {
+        self.custom_corner_px
+            .unwrap_or_else(|| CORNER_PRESETS[self.corner_idx % CORNER_PRESETS.len()].1)
+            .clamp(0, 36)
+    }
+
+    fn list_pct(self) -> i32 {
+        self.custom_list_pct
+            .unwrap_or_else(|| LIST_SPLIT_PRESETS[self.list_split_idx % LIST_SPLIT_PRESETS.len()].1)
+            .clamp(25, 65)
     }
 }
 
@@ -397,6 +520,7 @@ struct UiHandles {
     hwnd_glass: HWND,
     last_win_x: i32,
     last_win_y: i32,
+    hwnd_brand_lbl: HWND,
     hwnd_btn_history: HWND,
     hwnd_btn_pinned: HWND,
     hwnd_btn_expand: HWND,
@@ -404,7 +528,9 @@ struct UiHandles {
     hwnd_search: HWND,
     hwnd_list: HWND,
     hwnd_meta: HWND,
+    hwnd_copy_btn: HWND,
     hwnd_pin_btn: HWND,
+    hwnd_del_btn: HWND,
     hwnd_preview: HWND,
     hwnd_img_preview: HWND,
     hwnd_footer: HWND,
@@ -419,12 +545,14 @@ struct UiHandles {
     hwnd_set_font: HWND,
     hwnd_set_size: HWND,
     hwnd_set_corner: HWND,
+    hwnd_set_listw: HWND,
     hwnd_set_autostart: HWND,
     hwnd_lbl_theme: HWND,
     hwnd_lbl_backdrop: HWND,
     hwnd_lbl_font: HWND,
     hwnd_lbl_size: HWND,
     hwnd_lbl_corner: HWND,
+    hwnd_lbl_listw: HWND,
     hwnd_lbl_autostart: HWND,
     hwnd_set_reset: HWND,
     hwnd_set_status: HWND,
@@ -446,6 +574,7 @@ struct UiHandles {
     rc_search: RECT,
     rc_left: RECT,
     rc_right: RECT,
+    rc_preview_box: RECT,
     rc_exp_top: RECT,
     rc_exp_key: RECT,
     rc_exp_val: RECT,
@@ -488,7 +617,7 @@ struct AppState {
 thread_local! {
     static STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
     static UI: Cell<Option<UiHandles>> = const { Cell::new(None) };
-    static PREFS: Cell<UiPrefs> = const { Cell::new(UiPrefs { theme_idx: 0, backdrop_idx: 0, font_idx: 1, size_idx: 1, curved: true }) };
+    static PREFS: Cell<UiPrefs> = const { Cell::new(UiPrefs::const_default()) };
     static VIEW: Cell<ViewMode> = const { Cell::new(ViewMode::History) };
     static IS_ACTIVATED: Cell<bool> = const { Cell::new(false) };
     static IN_MODAL: Cell<bool> = const { Cell::new(false) };
@@ -550,9 +679,13 @@ fn help_text_body() -> &'static str {
      • Right-Click/Del  : Delete item or expansion immediately\r\n\
      • Esc / Click away : Close popup without disturbing external clicks\r\n\
      \r\n\
-     Liquid Glass & Settings:\r\n\
-     • Use Settings dropdowns to switch Theme, Backdrop (Liquid Glass /\r\n\
-       Frosted / Solid), Text Size, Window Size, Corners, and Auto-Start.\r\n\
+     Liquid Glass & Appearance Controls:\r\n\
+     • Use the Settings dropdowns (gear button) to adjust:\r\n\
+       Theme, Transparency (60%-100%), Corner Radius (0px-28px),\r\n\
+       Text Size (11pt-16pt), Window Size, List Split %, and Auto-Start.\r\n\
+     • Fine-tune any exact pixel/percent value in win-ui.conf using:\r\n\
+       opacity_pct=78, corner_radius=20, win_width=980, win_height=600,\r\n\
+       list_pct=38, font_pt=13\r\n\
      • Setting Auto-Start to 'Start Silently (Fast)' registers HKCU\\Run with\r\n\
        --background so ProClip starts immediately on login.\r\n\
      \r\n\
@@ -590,8 +723,8 @@ pub fn run() -> anyhow::Result<()> {
 
         let dpi = get_system_dpi();
         let sc = |v: i32| scale_px(v, dpi);
-        let (_, base_w, base_h) = prefs.size_spec();
-        let (_, pt_size, base_row_h) = prefs.font_spec();
+        let (base_w, base_h) = prefs.size_spec();
+        let (pt_size, base_row_h) = prefs.font_spec();
         let win_w = sc(base_w);
         let win_h = sc(base_h);
         let row_h = sc(base_row_h);
@@ -676,6 +809,10 @@ pub fn run() -> anyhow::Result<()> {
             IN_MODAL.set(false);
         }
 
+        let hwnd_brand_lbl = create_window_simple(
+            0, "STATIC", "ProClip", WS_CHILD | WS_VISIBLE,
+            0, 0, 10, 10, hwnd, ID_BRAND_LBL, instance,
+        );
         let hwnd_btn_history = create_window_simple(
             0, "BUTTON", "History", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             0, 0, 10, 10, hwnd, ID_BTN_HISTORY, instance,
@@ -689,7 +826,7 @@ pub fn run() -> anyhow::Result<()> {
             0, 0, 10, 10, hwnd, ID_BTN_EXPAND, instance,
         );
         let hwnd_btn_settings = create_window_simple(
-            0, "BUTTON", "Settings", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            0, "BUTTON", "\u{2699}", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             0, 0, 10, 10, hwnd, ID_BTN_SETTINGS, instance,
         );
 
@@ -709,9 +846,17 @@ pub fn run() -> anyhow::Result<()> {
             0, "STATIC", "", WS_CHILD | WS_VISIBLE,
             0, 0, 10, 10, hwnd, ID_META, instance,
         );
+        let hwnd_copy_btn = create_window_simple(
+            0, "BUTTON", "Copy", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            0, 0, 10, 10, hwnd, ID_COPY_BTN, instance,
+        );
         let hwnd_pin_btn = create_window_simple(
             0, "BUTTON", "Pin", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             0, 0, 10, 10, hwnd, ID_PIN_BTN, instance,
+        );
+        let hwnd_del_btn = create_window_simple(
+            0, "BUTTON", "Delete", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            0, 0, 10, 10, hwnd, ID_DEL_BTN, instance,
         );
         let hwnd_preview = create_window_simple(
             0, "EDIT", "",
@@ -752,6 +897,7 @@ pub fn run() -> anyhow::Result<()> {
             hwnd_glass,
             last_win_x: x,
             last_win_y: y,
+            hwnd_brand_lbl,
             hwnd_btn_history,
             hwnd_btn_pinned,
             hwnd_btn_expand,
@@ -759,7 +905,9 @@ pub fn run() -> anyhow::Result<()> {
             hwnd_search,
             hwnd_list,
             hwnd_meta,
+            hwnd_copy_btn,
             hwnd_pin_btn,
+            hwnd_del_btn,
             hwnd_preview,
             hwnd_img_preview,
             hwnd_footer,
@@ -774,12 +922,14 @@ pub fn run() -> anyhow::Result<()> {
             hwnd_set_font: null_mut(),
             hwnd_set_size: null_mut(),
             hwnd_set_corner: null_mut(),
+            hwnd_set_listw: null_mut(),
             hwnd_set_autostart: null_mut(),
             hwnd_lbl_theme: null_mut(),
             hwnd_lbl_backdrop: null_mut(),
             hwnd_lbl_font: null_mut(),
             hwnd_lbl_size: null_mut(),
             hwnd_lbl_corner: null_mut(),
+            hwnd_lbl_listw: null_mut(),
             hwnd_lbl_autostart: null_mut(),
             hwnd_set_reset: null_mut(),
             hwnd_set_status: null_mut(),
@@ -801,6 +951,7 @@ pub fn run() -> anyhow::Result<()> {
             rc_search: RECT::default(),
             rc_left: RECT::default(),
             rc_right: RECT::default(),
+            rc_preview_box: RECT::default(),
             rc_exp_top: RECT::default(),
             rc_exp_key: RECT::default(),
             rc_exp_val: RECT::default(),
@@ -1033,8 +1184,10 @@ unsafe fn sync_settings_dropdowns(ui: &UiHandles, prefs: UiPrefs) {
         SendMessageW(ui.hwnd_set_size, CB_SETCURSEL, prefs.size_idx as WPARAM, 0);
     }
     if !ui.hwnd_set_corner.is_null() {
-        let corner_sel = if prefs.curved { 0 } else { 1 };
-        SendMessageW(ui.hwnd_set_corner, CB_SETCURSEL, corner_sel, 0);
+        SendMessageW(ui.hwnd_set_corner, CB_SETCURSEL, prefs.corner_idx as WPARAM, 0);
+    }
+    if !ui.hwnd_set_listw.is_null() {
+        SendMessageW(ui.hwnd_set_listw, CB_SETCURSEL, prefs.list_split_idx as WPARAM, 0);
     }
     if !ui.hwnd_set_autostart.is_null() {
         let auto_sel = if is_windows_autostart_enabled() { 1 } else { 0 };
@@ -1053,6 +1206,7 @@ unsafe fn any_settings_dropdown_open() -> bool {
         ui.hwnd_set_font,
         ui.hwnd_set_size,
         ui.hwnd_set_corner,
+        ui.hwnd_set_listw,
         ui.hwnd_set_autostart,
     ] {
         if !cb.is_null() && SendMessageW(cb, CB_GETDROPPEDSTATE, 0, 0) != 0 {
@@ -1070,6 +1224,7 @@ unsafe fn close_open_dropdown() -> bool {
         ui.hwnd_set_font,
         ui.hwnd_set_size,
         ui.hwnd_set_corner,
+        ui.hwnd_set_listw,
         ui.hwnd_set_autostart,
     ] {
         if !cb.is_null() && SendMessageW(cb, CB_GETDROPPEDSTATE, 0, 0) != 0 {
@@ -1095,7 +1250,8 @@ unsafe fn ensure_settings_controls() {
     let backdrop_names: Vec<&str> = BACKDROP_PRESETS.iter().map(|b| b.0).collect();
     let font_names: Vec<&str> = FONT_PRESETS.iter().map(|f| f.0).collect();
     let size_names: Vec<&str> = SIZE_PRESETS.iter().map(|s| s.0).collect();
-    let corner_names = ["Curved (Rounded)", "Square (Sharp)"];
+    let corner_names: Vec<&str> = CORNER_PRESETS.iter().map(|c| c.0).collect();
+    let listw_names: Vec<&str> = LIST_SPLIT_PRESETS.iter().map(|l| l.0).collect();
     let autostart_names = ["Manual Launch", "Start Silently (Fast)"];
 
     let mk_lbl = |text: &str, id: usize| {
@@ -1103,24 +1259,19 @@ unsafe fn ensure_settings_controls() {
     };
 
     let hwnd_lbl_theme = mk_lbl("Theme", ID_SET_LBL_THEME);
-    let hwnd_lbl_backdrop = mk_lbl("Backdrop", ID_SET_LBL_BACKDROP);
+    let hwnd_lbl_backdrop = mk_lbl("Transparency", ID_SET_LBL_BACKDROP);
+    let hwnd_lbl_corner = mk_lbl("Corners (px)", ID_SET_LBL_CORNER);
     let hwnd_lbl_font = mk_lbl("Text Size", ID_SET_LBL_FONT);
     let hwnd_lbl_size = mk_lbl("Window Size", ID_SET_LBL_SIZE);
-    let hwnd_lbl_corner = mk_lbl("Corners", ID_SET_LBL_CORNER);
+    let hwnd_lbl_listw = mk_lbl("List Width", ID_SET_LBL_LISTW);
     let hwnd_lbl_autostart = mk_lbl("Auto-Start", ID_SET_LBL_AUTOSTART);
 
     let hwnd_set_theme = create_settings_combo(hwnd, ID_SET_THEME_CB, instance, &theme_names, prefs.theme_idx, dark);
     let hwnd_set_backdrop = create_settings_combo(hwnd, ID_SET_BACKDROP_CB, instance, &backdrop_names, prefs.backdrop_idx, dark);
+    let hwnd_set_corner = create_settings_combo(hwnd, ID_SET_CORNER_CB, instance, &corner_names, prefs.corner_idx, dark);
     let hwnd_set_font = create_settings_combo(hwnd, ID_SET_FONT_CB, instance, &font_names, prefs.font_idx, dark);
     let hwnd_set_size = create_settings_combo(hwnd, ID_SET_SIZE_CB, instance, &size_names, prefs.size_idx, dark);
-    let hwnd_set_corner = create_settings_combo(
-        hwnd,
-        ID_SET_CORNER_CB,
-        instance,
-        &corner_names,
-        if prefs.curved { 0 } else { 1 },
-        dark,
-    );
+    let hwnd_set_listw = create_settings_combo(hwnd, ID_SET_LISTW_CB, instance, &listw_names, prefs.list_split_idx, dark);
     let hwnd_set_autostart = create_settings_combo(
         hwnd,
         ID_SET_AUTOSTART_CB,
@@ -1135,11 +1286,11 @@ unsafe fn ensure_settings_controls() {
         0, 0, 10, 10, hwnd, ID_SET_RESET_BTN, instance,
     );
     let hwnd_set_status = create_window_simple(
-        0, "STATIC", "Appearance & UI (applies immediately)", WS_CHILD,
+        0, "STATIC", "Appearance & Liquid Glass (applies immediately)", WS_CHILD,
         0, 0, 10, 10, hwnd, ID_SET_STATUS, instance,
     );
     let hwnd_help_title = create_window_simple(
-        0, "STATIC", "Help & Shortcuts", WS_CHILD,
+        0, "STATIC", "Help, Shortcuts & Exact Config", WS_CHILD,
         0, 0, 10, 10, hwnd, ID_HELP_TITLE, instance,
     );
     let hwnd_help_text = create_window_simple(
@@ -1155,12 +1306,14 @@ unsafe fn ensure_settings_controls() {
     ui.hwnd_set_font = hwnd_set_font;
     ui.hwnd_set_size = hwnd_set_size;
     ui.hwnd_set_corner = hwnd_set_corner;
+    ui.hwnd_set_listw = hwnd_set_listw;
     ui.hwnd_set_autostart = hwnd_set_autostart;
     ui.hwnd_lbl_theme = hwnd_lbl_theme;
     ui.hwnd_lbl_backdrop = hwnd_lbl_backdrop;
     ui.hwnd_lbl_font = hwnd_lbl_font;
     ui.hwnd_lbl_size = hwnd_lbl_size;
     ui.hwnd_lbl_corner = hwnd_lbl_corner;
+    ui.hwnd_lbl_listw = hwnd_lbl_listw;
     ui.hwnd_lbl_autostart = hwnd_lbl_autostart;
     ui.hwnd_set_reset = hwnd_set_reset;
     ui.hwnd_set_status = hwnd_set_status;
@@ -1170,13 +1323,14 @@ unsafe fn ensure_settings_controls() {
     apply_prefs_and_relayout(false);
 }
 
-/// Applies current `PREFS` (theme, fonts, window size, curved/square corners) and re-positions all controls.
+/// Applies current `PREFS` (theme, fonts, window size, corner radius, split) and positions controls.
 unsafe fn apply_prefs_and_relayout(resize_window: bool) {
     let Some(mut ui) = UI.get() else { return };
     let prefs = PREFS.get();
     let pal = prefs.palette();
-    let (_, pt_size, base_row_h) = prefs.font_spec();
-    let (_, base_w, base_h) = prefs.size_spec();
+    let (pt_size, base_row_h) = prefs.font_spec();
+    let (base_w, base_h) = prefs.size_spec();
+    let corner_px = prefs.corner_radius();
     let sc = |v: i32| scale_px(v, ui.dpi);
 
     ui.palette = pal;
@@ -1228,9 +1382,10 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.dpi,
         pal.bg,
         pal.accent,
-        prefs.curved,
+        corner_px,
         pal.is_dark,
         prefs.backdrop_idx,
+        prefs.opacity_pct,
     );
     ui.dwm_rounded = dwm_ok;
     if IsWindowVisible(ui.hwnd_main) != 0 {
@@ -1248,31 +1403,34 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
     let win_w = ui.win_w;
     let win_h = ui.win_h;
     let btn_y = sc(16);
-    let btn_h = sc(40);
+    let btn_h = sc(38);
+    let gear_w = sc(40);
+    let gear_x = win_w - sc(18) - gear_w;
 
-    MoveWindow(ui.hwnd_btn_history, sc(18), btn_y, sc(82), btn_h, 1);
-    MoveWindow(ui.hwnd_btn_pinned, sc(106), btn_y, sc(78), btn_h, 1);
-    MoveWindow(ui.hwnd_btn_expand, sc(190), btn_y, sc(82), btn_h, 1);
-    MoveWindow(ui.hwnd_btn_settings, sc(278), btn_y, sc(86), btn_h, 1);
+    MoveWindow(ui.hwnd_brand_lbl, sc(20), sc(21), sc(74), sc(28), 1);
+    MoveWindow(ui.hwnd_btn_history, sc(98), btn_y, sc(80), btn_h, 1);
+    MoveWindow(ui.hwnd_btn_pinned, sc(184), btn_y, sc(76), btn_h, 1);
+    MoveWindow(ui.hwnd_btn_expand, sc(266), btn_y, sc(78), btn_h, 1);
+    MoveWindow(ui.hwnd_btn_settings, gear_x, btn_y, gear_w, btn_h, 1);
 
     ui.rc_search = RECT {
-        left: sc(376),
+        left: sc(354),
         top: sc(16),
-        right: win_w - sc(18),
-        bottom: sc(56),
+        right: gear_x - sc(10),
+        bottom: sc(54),
     };
     MoveWindow(
         ui.hwnd_search,
         ui.rc_search.left + sc(12),
         ui.rc_search.top + sc(7),
         (ui.rc_search.right - ui.rc_search.left) - sc(24),
-        sc(26),
+        sc(25),
         1,
     );
 
-    let body_top = sc(70);
-    let body_bottom = win_h - sc(40);
-    let left_w = ((win_w - sc(50)) * 43) / 100;
+    let body_top = sc(68);
+    let body_bottom = win_h - sc(38);
+    let left_w = ((win_w - sc(50)) * prefs.list_pct()) / 100;
     ui.rc_left = RECT {
         left: sc(18),
         top: body_top,
@@ -1294,27 +1452,35 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         (ui.rc_left.bottom - ui.rc_left.top) - sc(16),
         1,
     );
+
+    let del_w = sc(72);
+    let pin_w = sc(74);
+    let copy_w = sc(64);
+    let del_x = ui.rc_right.right - sc(12) - del_w;
+    let pin_x = del_x - sc(6) - pin_w;
+    let copy_x = pin_x - sc(6) - copy_w;
     MoveWindow(
         ui.hwnd_meta,
         ui.rc_right.left + sc(14),
         ui.rc_right.top + sc(14),
-        (ui.rc_right.right - ui.rc_right.left) - sc(126),
+        (copy_x - ui.rc_right.left - sc(20)).max(sc(60)),
         sc(24),
         1,
     );
-    MoveWindow(
-        ui.hwnd_pin_btn,
-        ui.rc_right.right - sc(104),
-        ui.rc_right.top + sc(9),
-        sc(90),
-        sc(32),
-        1,
-    );
+    MoveWindow(ui.hwnd_copy_btn, copy_x, ui.rc_right.top + sc(10), copy_w, sc(30), 1);
+    MoveWindow(ui.hwnd_pin_btn, pin_x, ui.rc_right.top + sc(10), pin_w, sc(30), 1);
+    MoveWindow(ui.hwnd_del_btn, del_x, ui.rc_right.top + sc(10), del_w, sc(30), 1);
 
-    let prev_x = ui.rc_right.left + sc(12);
-    let prev_y = ui.rc_right.top + sc(48);
-    ui.preview_w = (ui.rc_right.right - ui.rc_right.left) - sc(24);
-    ui.preview_h = (ui.rc_right.bottom - prev_y) - sc(12);
+    ui.rc_preview_box = RECT {
+        left: ui.rc_right.left + sc(12),
+        top: ui.rc_right.top + sc(48),
+        right: ui.rc_right.right - sc(12),
+        bottom: ui.rc_right.bottom - sc(12),
+    };
+    let prev_x = ui.rc_preview_box.left + sc(8);
+    let prev_y = ui.rc_preview_box.top + sc(8);
+    ui.preview_w = (ui.rc_preview_box.right - ui.rc_preview_box.left) - sc(16);
+    ui.preview_h = (ui.rc_preview_box.bottom - ui.rc_preview_box.top) - sc(16);
     MoveWindow(ui.hwnd_preview, prev_x, prev_y, ui.preview_w, ui.preview_h, 1);
     MoveWindow(ui.hwnd_img_preview, prev_x, prev_y, ui.preview_w, ui.preview_h, 1);
 
@@ -1375,36 +1541,37 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         (ui.rc_exp_list.right - ui.rc_exp_list.left) - sc(20),
         (ui.rc_exp_list.bottom - ui.rc_exp_list.top) - sc(20),
     );
-    move_if(ui.hwnd_exp_status, sc(376), sc(25), win_w - sc(394), sc(24));
+    move_if(ui.hwnd_exp_status, sc(354), sc(24), (gear_x - sc(364)).max(sc(80)), sc(24));
 
     // Settings + Help layout (clean label + ComboBox dropdown rows)
     ui.rc_set_left = ui.rc_left;
     ui.rc_set_right = ui.rc_right;
     let sx = ui.rc_set_left.left + sc(16);
     let sw = (ui.rc_set_left.right - ui.rc_set_left.left) - sc(32);
-    let sy0 = ui.rc_set_left.top + sc(12);
+    let sy0 = ui.rc_set_left.top + sc(10);
     let lbl_w = sc(102);
     let cb_x = sx + lbl_w + sc(8);
-    let cb_w = (sw - lbl_w - sc(8)).max(sc(120));
-    let row_step = sc(44);
-    let cb_box_h = sc(32);
+    let cb_w = (sw - lbl_w - sc(8)).max(sc(110));
+    let row_step = sc(37);
+    let cb_box_h = sc(28);
     let cb_drop_h = sc(200);
-    let cb_item_h = sc(30);
+    let cb_item_h = sc(26);
 
-    move_if(ui.hwnd_set_status, sx, sy0, sw, sc(22));
+    move_if(ui.hwnd_set_status, sx, sy0, sw, sc(20));
     for (row_idx, (lbl, cb)) in [
         (ui.hwnd_lbl_theme, ui.hwnd_set_theme),
         (ui.hwnd_lbl_backdrop, ui.hwnd_set_backdrop),
+        (ui.hwnd_lbl_corner, ui.hwnd_set_corner),
         (ui.hwnd_lbl_font, ui.hwnd_set_font),
         (ui.hwnd_lbl_size, ui.hwnd_set_size),
-        (ui.hwnd_lbl_corner, ui.hwnd_set_corner),
+        (ui.hwnd_lbl_listw, ui.hwnd_set_listw),
         (ui.hwnd_lbl_autostart, ui.hwnd_set_autostart),
     ]
     .iter()
     .enumerate()
     {
-        let ry = sy0 + sc(30) + (row_idx as i32) * row_step;
-        move_if(*lbl, sx, ry + sc(6), lbl_w, sc(22));
+        let ry = sy0 + sc(25) + (row_idx as i32) * row_step;
+        move_if(*lbl, sx, ry + sc(4), lbl_w, sc(20));
         if !cb.is_null() {
             apply_dark_combobox_theme(*cb, pal.is_dark);
             MoveWindow(*cb, cb_x, ry, cb_w, cb_drop_h, 1);
@@ -1412,7 +1579,7 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
             SendMessageW(*cb, CB_SETITEMHEIGHT, 0, cb_item_h as LPARAM);
         }
     }
-    move_if(ui.hwnd_set_reset, sx, sy0 + sc(34) + 6 * row_step, sw, sc(36));
+    move_if(ui.hwnd_set_reset, sx, sy0 + sc(27) + 7 * row_step, sw, sc(32));
 
     let hx = ui.rc_set_right.left + sc(16);
     let hw = (ui.rc_set_right.right - ui.rc_set_right.left) - sc(32);
@@ -1425,7 +1592,7 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         (ui.rc_set_right.bottom - ui.rc_set_right.top) - sc(62),
     );
 
-    MoveWindow(ui.hwnd_footer, sc(22), win_h - sc(30), win_w - sc(44), sc(22), 1);
+    MoveWindow(ui.hwnd_footer, sc(22), win_h - sc(29), win_w - sc(44), sc(22), 1);
 
     // Push updated fonts
     for &ctrl in &[
@@ -1441,6 +1608,7 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_set_font,
         ui.hwnd_set_size,
         ui.hwnd_set_corner,
+        ui.hwnd_set_listw,
         ui.hwnd_set_autostart,
     ] {
         if !ctrl.is_null() {
@@ -1448,6 +1616,7 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         }
     }
     for &ctrl in &[
+        ui.hwnd_brand_lbl,
         ui.hwnd_exp_pipe,
         ui.hwnd_help_title,
         ui.hwnd_lbl_theme,
@@ -1455,6 +1624,7 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
         ui.hwnd_lbl_font,
         ui.hwnd_lbl_size,
         ui.hwnd_lbl_corner,
+        ui.hwnd_lbl_listw,
         ui.hwnd_lbl_autostart,
     ] {
         if !ctrl.is_null() {
@@ -1474,17 +1644,21 @@ unsafe fn apply_prefs_and_relayout(resize_window: bool) {
     UI.set(Some(ui));
     InvalidateRect(ui.hwnd_main, null_ptr(), 1);
     for &ctrl in &[
+        ui.hwnd_brand_lbl,
         ui.hwnd_btn_history,
         ui.hwnd_btn_pinned,
         ui.hwnd_btn_expand,
         ui.hwnd_btn_settings,
+        ui.hwnd_copy_btn,
         ui.hwnd_pin_btn,
+        ui.hwnd_del_btn,
         ui.hwnd_exp_add,
         ui.hwnd_set_theme,
         ui.hwnd_set_backdrop,
         ui.hwnd_set_font,
         ui.hwnd_set_size,
         ui.hwnd_set_corner,
+        ui.hwnd_set_listw,
         ui.hwnd_set_autostart,
         ui.hwnd_set_reset,
     ] {
@@ -1660,7 +1834,17 @@ unsafe fn wnd_proc_inner(
                 }
                 (ID_LIST, LBN_SELCHANGE) => update_preview(),
                 (ID_LIST, LBN_DBLCLK) => copy_selected_and_hide(),
+                (ID_COPY_BTN, BN_CLICKED) => copy_selected_and_hide(),
                 (ID_PIN_BTN, BN_CLICKED) => toggle_pin_selected(),
+                (ID_DEL_BTN, BN_CLICKED) => {
+                    if let Some(ui) = UI.get() {
+                        let idx = SendMessageW(ui.hwnd_list, LB_GETCURSEL, 0, 0) as i32;
+                        if idx >= 0 {
+                            delete_at_index(idx);
+                        }
+                        SetFocus(ui.hwnd_search);
+                    }
+                }
                 (ID_EXP_ADD, BN_CLICKED) => add_expansion_from_inputs(),
                 (ID_EXP_LIST, LBN_DBLCLK) => trigger_selected_expansion_and_hide(),
                 (ID_SET_THEME_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_THEME_CB),
@@ -1668,6 +1852,7 @@ unsafe fn wnd_proc_inner(
                 (ID_SET_FONT_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_FONT_CB),
                 (ID_SET_SIZE_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_SIZE_CB),
                 (ID_SET_CORNER_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_CORNER_CB),
+                (ID_SET_LISTW_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_LISTW_CB),
                 (ID_SET_AUTOSTART_CB, CBN_SELCHANGE) => on_settings_combo_changed(ID_SET_AUTOSTART_CB),
                 (ID_SET_RESET_BTN, BN_CLICKED) => reset_settings(),
                 _ => {}
@@ -1685,7 +1870,9 @@ unsafe fn wnd_proc_inner(
             SetBkMode(hdc, OPAQUE);
             if ctrl == ui.hwnd_meta
                 || ctrl == ui.hwnd_exp_pipe
+                || ctrl == ui.hwnd_copy_btn
                 || ctrl == ui.hwnd_pin_btn
+                || ctrl == ui.hwnd_del_btn
                 || ctrl == ui.hwnd_exp_add
                 || ctrl == ui.hwnd_set_status
                 || ctrl == ui.hwnd_help_title
@@ -1694,6 +1881,7 @@ unsafe fn wnd_proc_inner(
                 || ctrl == ui.hwnd_lbl_font
                 || ctrl == ui.hwnd_lbl_size
                 || ctrl == ui.hwnd_lbl_corner
+                || ctrl == ui.hwnd_lbl_listw
                 || ctrl == ui.hwnd_lbl_autostart
                 || ctrl == ui.hwnd_set_reset
             {
@@ -1710,7 +1898,7 @@ unsafe fn wnd_proc_inner(
             let Some(ui) = UI.get() else { return 0 };
             let pal = ui.palette;
             SetTextColor(hdc, pal.text);
-            if ctrl == ui.hwnd_preview || ctrl == ui.hwnd_help_text {
+            if ctrl == ui.hwnd_help_text {
                 SetBkColor(hdc, pal.panel);
                 ui.brush_panel as LRESULT
             } else {
@@ -1743,6 +1931,7 @@ unsafe fn on_settings_combo_changed(ctrl_id: usize) {
         ID_SET_FONT_CB => ui.hwnd_set_font,
         ID_SET_SIZE_CB => ui.hwnd_set_size,
         ID_SET_CORNER_CB => ui.hwnd_set_corner,
+        ID_SET_LISTW_CB => ui.hwnd_set_listw,
         ID_SET_AUTOSTART_CB => ui.hwnd_set_autostart,
         _ => return,
     };
@@ -1770,10 +1959,27 @@ unsafe fn on_settings_combo_changed(ctrl_id: usize) {
     let mut prefs = PREFS.get();
     match ctrl_id {
         ID_SET_THEME_CB => prefs.theme_idx = sel % palettes().len(),
-        ID_SET_BACKDROP_CB => prefs.backdrop_idx = sel % BACKDROP_PRESETS.len(),
-        ID_SET_FONT_CB => prefs.font_idx = sel % FONT_PRESETS.len(),
-        ID_SET_SIZE_CB => prefs.size_idx = sel % SIZE_PRESETS.len(),
-        ID_SET_CORNER_CB => prefs.curved = sel == 0,
+        ID_SET_BACKDROP_CB => {
+            prefs.backdrop_idx = sel % BACKDROP_PRESETS.len();
+            prefs.opacity_pct = None;
+        }
+        ID_SET_FONT_CB => {
+            prefs.font_idx = sel % FONT_PRESETS.len();
+            prefs.custom_font_pt = None;
+        }
+        ID_SET_SIZE_CB => {
+            prefs.size_idx = sel % SIZE_PRESETS.len();
+            prefs.custom_win_w = None;
+            prefs.custom_win_h = None;
+        }
+        ID_SET_CORNER_CB => {
+            prefs.corner_idx = sel % CORNER_PRESETS.len();
+            prefs.custom_corner_px = None;
+        }
+        ID_SET_LISTW_CB => {
+            prefs.list_split_idx = sel % LIST_SPLIT_PRESETS.len();
+            prefs.custom_list_pct = None;
+        }
         _ => {}
     }
     prefs.save();
@@ -1826,8 +2032,9 @@ unsafe fn paint_main_window(hwnd: HWND) {
     fill_vertical_gradient(hdc, &client, pal.bg, pal.bg_bot);
 
     let prefs = PREFS.get();
-    let r_outer = if prefs.curved { scale_px(20, ui.dpi) } else { 0 };
-    if !ui.dwm_rounded {
+    let corner_px = prefs.corner_radius();
+    let r_outer = if corner_px > 0 { scale_px(corner_px * 2, ui.dpi) } else { 0 };
+    if !ui.dwm_rounded && corner_px > 0 {
         let border_rc = RECT {
             left: 1,
             top: 1,
@@ -1838,8 +2045,16 @@ unsafe fn paint_main_window(hwnd: HWND) {
         fill_round_rect(hdc, &border_rc, r_outer, null_brush, ui.pen_accent);
     }
 
-    let r_card = if prefs.curved { scale_px(16, ui.dpi) } else { 2 };
-    let r_input = if prefs.curved { scale_px(12, ui.dpi) } else { 2 };
+    let r_card = if corner_px > 0 {
+        scale_px((corner_px * 3 / 2).max(6), ui.dpi)
+    } else {
+        2
+    };
+    let r_input = if corner_px > 0 {
+        scale_px((corner_px * 5 / 4).max(4), ui.dpi)
+    } else {
+        2
+    };
 
     let draw_panel_card = |rc: &RECT| {
         draw_glass_surface(
@@ -1871,6 +2086,7 @@ unsafe fn paint_main_window(hwnd: HWND) {
             draw_input_pill(&ui.rc_search);
             draw_panel_card(&ui.rc_left);
             draw_panel_card(&ui.rc_right);
+            draw_input_pill(&ui.rc_preview_box);
         }
         ViewMode::Expand => {
             draw_panel_card(&ui.rc_exp_top);
@@ -1907,7 +2123,8 @@ unsafe fn draw_owner_combo(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
 
     if is_face {
         FillRect(hdc, &dis.rcItem, ui.brush_panel);
-        let r = if prefs.curved { scale_px(10, ui.dpi) } else { 2 };
+        let corner_px = prefs.corner_radius();
+        let r = if corner_px > 0 { scale_px((corner_px / 2).clamp(4, 12), ui.dpi) } else { 2 };
         draw_glass_surface(
             hdc,
             &dis.rcItem,
@@ -1978,21 +2195,24 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
         ID_BTN_HISTORY => ("History", mode == ViewMode::History, ui.brush_bg),
         ID_BTN_PINNED => ("Pinned", mode == ViewMode::Pinned, ui.brush_bg),
         ID_BTN_EXPAND => ("Expand", mode == ViewMode::Expand, ui.brush_bg),
-        ID_BTN_SETTINGS => ("Settings", mode == ViewMode::Settings, ui.brush_bg),
+        ID_BTN_SETTINGS => ("\u{2699}", mode == ViewMode::Settings, ui.brush_bg),
         ID_EXP_ADD => ("+ Add", true, ui.brush_panel),
+        ID_COPY_BTN => ("Copy", false, ui.brush_panel),
         ID_PIN_BTN => {
             let pinned = STATE
                 .with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| st.current_is_pinned)))
                 .unwrap_or(false);
             (if pinned { "Pinned" } else { "Pin" }, pinned, ui.brush_panel)
         }
+        ID_DEL_BTN => ("Delete", false, ui.brush_panel),
         ID_SET_RESET_BTN => ("Reset Defaults", true, ui.brush_panel),
         _ => ("", false, ui.brush_bg),
     };
 
     FillRect(hdc, &dis.rcItem, outer_brush);
 
-    let r = if prefs.curved { scale_px(14, ui.dpi) } else { 2 };
+    let corner_px = prefs.corner_radius();
+    let r = if corner_px > 0 { scale_px((corner_px * 3 / 4).clamp(6, 18), ui.dpi) } else { 2 };
     let (fill, pen, top_c, bot_c) = if is_active {
         (ui.brush_accent, ui.pen_accent, pal.accent, pal.accent_bot)
     } else {
@@ -2063,8 +2283,9 @@ unsafe fn draw_owner_list_row(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
         bottom: dis.rcItem.bottom - pad_y,
     };
 
+    let corner_px = prefs.corner_radius();
+    let r = if corner_px > 0 { scale_px((corner_px * 2 / 3).clamp(4, 16), ui.dpi) } else { 2 };
     if selected {
-        let r = if prefs.curved { scale_px(11, ui.dpi) } else { 2 };
         draw_glass_surface(
             hdc,
             &pill,
@@ -2073,6 +2294,17 @@ unsafe fn draw_owner_list_row(dis: &DRAWITEMSTRUCT, ui: &UiHandles) {
             ui.pen_accent,
             pal.accent,
             pal.accent_bot,
+            ui.brush_sheen,
+        );
+    } else {
+        draw_glass_surface(
+            hdc,
+            &pill,
+            r,
+            ui.brush_btn,
+            ui.pen_border,
+            pal.btn_top,
+            pal.btn_bot,
             ui.brush_sheen,
         );
     }
@@ -2712,7 +2944,9 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
     ShowWindow(ui.hwnd_search, show_hist);
     ShowWindow(ui.hwnd_list, show_hist);
     ShowWindow(ui.hwnd_meta, show_hist);
+    ShowWindow(ui.hwnd_copy_btn, show_hist);
     ShowWindow(ui.hwnd_pin_btn, show_hist);
+    ShowWindow(ui.hwnd_del_btn, show_hist);
     if !matches!(mode, ViewMode::History | ViewMode::Pinned) {
         ShowWindow(ui.hwnd_preview, SW_HIDE);
         ShowWindow(ui.hwnd_img_preview, SW_HIDE);
@@ -2730,12 +2964,14 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
     show_if(ui.hwnd_set_font, show_set);
     show_if(ui.hwnd_set_size, show_set);
     show_if(ui.hwnd_set_corner, show_set);
+    show_if(ui.hwnd_set_listw, show_set);
     show_if(ui.hwnd_set_autostart, show_set);
     show_if(ui.hwnd_lbl_theme, show_set);
     show_if(ui.hwnd_lbl_backdrop, show_set);
     show_if(ui.hwnd_lbl_font, show_set);
     show_if(ui.hwnd_lbl_size, show_set);
     show_if(ui.hwnd_lbl_corner, show_set);
+    show_if(ui.hwnd_lbl_listw, show_set);
     show_if(ui.hwnd_lbl_autostart, show_set);
     show_if(ui.hwnd_set_reset, show_set);
     show_if(ui.hwnd_set_status, show_set);

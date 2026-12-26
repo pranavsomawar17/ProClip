@@ -4,10 +4,13 @@ use crate::win32::*;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
-pub const BACKDROP_PRESETS: [(&str, u8, u8); 3] = [
-    ("Liquid Glass (Translucent)", 228, 170),
-    ("Frosted Subtle (Crisp)", 242, 200),
-    ("Solid Matte (Opaque)", 255, 255),
+pub const BACKDROP_PRESETS: [(&str, u8, u8); 6] = [
+    ("Liquid Glass 82% (Default)", 210, 165),
+    ("Ultra Airy 60% (Clear)", 153, 105),
+    ("Airy Glass 72% (Light)", 184, 130),
+    ("Frosted 90% (Balanced)", 230, 195),
+    ("Frosted Dense 95% (Crisp)", 242, 220),
+    ("Solid Matte 100% (Opaque)", 255, 255),
 ];
 
 /// Splits a Win32 `COLORREF` (`0x00BBGGRR`) into `(r, g, b)`.
@@ -180,7 +183,8 @@ pub unsafe fn create_backdrop_window(instance: HINSTANCE) -> HWND {
     )
 }
 
-/// Applies Liquid Glass translucency (`LWA_ALPHA`), DWM corners, and OS Acrylic blur-behind.
+/// Applies Liquid Glass translucency (`LWA_ALPHA`), exact corner radius, DWM styling,
+/// and OS Acrylic blur-behind.
 pub unsafe fn configure_glass_appearance(
     hwnd_main: HWND,
     hwnd_glass: HWND,
@@ -189,19 +193,27 @@ pub unsafe fn configure_glass_appearance(
     dpi: i32,
     bg_color: DWORD,
     border_color: DWORD,
-    curved: bool,
+    corner_radius: i32,
     dark_mode: bool,
     backdrop_idx: usize,
+    custom_opacity_pct: Option<u8>,
 ) -> bool {
-    let (_, win_alpha, acrylic_alpha) =
-        BACKDROP_PRESETS[backdrop_idx % BACKDROP_PRESETS.len()];
+    let (win_alpha, acrylic_alpha) = if let Some(pct) = custom_opacity_pct {
+        let p = pct.clamp(35, 100) as u16;
+        let wa = ((p * 255 + 50) / 100).min(255) as u8;
+        let aa = if p >= 100 { 255 } else { ((p * 215) / 100) as u8 };
+        (wa, aa)
+    } else {
+        let (_, wa, aa) = BACKDROP_PRESETS[backdrop_idx % BACKDROP_PRESETS.len()];
+        (wa, aa)
+    };
 
-    let dwm_rounded = apply_dwm_window_style(hwnd_main, border_color, curved, dark_mode);
+    let dwm_handled = apply_dwm_window_style(hwnd_main, border_color, corner_radius, dark_mode);
     apply_window_opacity(hwnd_main, win_alpha);
 
-    if !dwm_rounded && curved {
-        let r = scale_px(20, dpi);
-        let rgn = CreateRoundRectRgn(0, 0, win_w + 1, win_h + 1, r, r);
+    if !dwm_handled && corner_radius > 0 {
+        let diam = scale_px(corner_radius * 2, dpi).max(4);
+        let rgn = CreateRoundRectRgn(0, 0, win_w + 1, win_h + 1, diam, diam);
         if !rgn.is_null() {
             SetWindowRgn(hwnd_main, rgn, 1);
         }
@@ -211,10 +223,11 @@ pub unsafe fn configure_glass_appearance(
 
     if !hwnd_glass.is_null() {
         let want_acrylic = win_alpha < 255;
-        let glass_dwm = apply_dwm_window_style(hwnd_glass, border_color, curved, dark_mode);
-        if !glass_dwm && curved {
-            let r = scale_px(20, dpi);
-            let rgn = CreateRoundRectRgn(0, 0, win_w + 1, win_h + 1, r, r);
+        let glass_dwm =
+            apply_dwm_window_style(hwnd_glass, border_color, corner_radius, dark_mode);
+        if !glass_dwm && corner_radius > 0 {
+            let diam = scale_px(corner_radius * 2, dpi).max(4);
+            let rgn = CreateRoundRectRgn(0, 0, win_w + 1, win_h + 1, diam, diam);
             if !rgn.is_null() {
                 SetWindowRgn(hwnd_glass, rgn, 1);
             }
@@ -225,7 +238,7 @@ pub unsafe fn configure_glass_appearance(
         let _ = apply_acrylic_composition(hwnd_glass, want_acrylic, abgr_tint);
     }
 
-    dwm_rounded
+    dwm_handled
 }
 
 /// Keeps the Acrylic backdrop window aligned directly underneath `hwnd_main`.

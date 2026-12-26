@@ -759,15 +759,20 @@ unsafe fn set_win_comp_attr_fn() -> Option<FnSetWinCompAttr> {
 }
 
 /// Applies Windows 11 rounded/square corners, dark mode, and accent border via cached DWM calls.
+#[allow(dead_code)]
 pub fn apply_dwm_rounded_dark(hwnd: HWND, border_color: DWORD) -> bool {
-    apply_dwm_window_style(hwnd, border_color, true, true)
+    apply_dwm_window_style(hwnd, border_color, 8, true)
 }
 
 /// Configures cached DWM attributes (`DWMWCP_ROUND` / `DWMWCP_DONOTROUND`, dark mode, border color).
+///
+/// Returns `true` when DWM itself handles the outer frame shape & border (square `0px` or native
+/// `1..=10px` curves). For larger custom Liquid Glass radii (`> 10px`), returns `false` so
+/// `SetWindowRgn` + custom painted borders render exact pixel curves.
 pub fn apply_dwm_window_style(
     hwnd: HWND,
     border_color: DWORD,
-    curved: bool,
+    corner_radius: i32,
     dark_mode: bool,
 ) -> bool {
     unsafe {
@@ -783,14 +788,21 @@ pub fn apply_dwm_window_style(
         let dark: BOOL = if dark_mode { 1 } else { 0 };
         let _ = dwm_set(hwnd, 20, &dark as *const BOOL as *const c_void, 4);
 
-        // DWMWA_WINDOW_CORNER_PREFERENCE = 33 (2 = ROUND, 1 = DONOTROUND)
-        let corner: DWORD = if curved { 2 } else { 1 };
+        // DWMWA_WINDOW_CORNER_PREFERENCE = 33 (1 = DONOTROUND, 2 = ROUND, 3 = ROUNDSMALL)
+        let corner: DWORD = if corner_radius <= 0 || corner_radius > 10 {
+            1
+        } else if corner_radius <= 6 {
+            3
+        } else {
+            2
+        };
         let hr = dwm_set(hwnd, 33, &corner as *const DWORD as *const c_void, 4);
-        if hr == 0 {
+        if hr == 0 && corner_radius <= 10 {
             // DWMWA_BORDER_COLOR = 34
             let _ = dwm_set(hwnd, 34, &border_color as *const DWORD as *const c_void, 4);
+            return true;
         }
-        hr == 0
+        false
     }
 }
 

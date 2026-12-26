@@ -347,10 +347,13 @@ const THEME_CLASSES = ['theme-kanagawa', 'theme-win-glass', 'theme-midnight', 't
 const SIZE_CLASSES = ['size-compact', 'size-default', 'size-large'];
 const FONT_CLASSES = ['font-small', 'font-default', 'font-large'];
 const CORNER_CLASSES = ['corners-rounded', 'corners-subtle', 'corners-square'];
-const SIZE_DIMENSIONS = {
-    compact: [640, 400],
-    default: [760, 470],
-    large: [920, 560],
+const THEME_RGB = {
+    'win-glass': {bg: [15, 22, 38], border: [120, 175, 248]},
+    kanagawa: {bg: [31, 31, 40], border: [126, 156, 216]},
+    midnight: {bg: [15, 23, 42], border: [56, 189, 248]},
+    catppuccin: {bg: [30, 30, 46], border: [203, 166, 247]},
+    nord: {bg: [46, 52, 64], border: [136, 192, 208]},
+    light: {bg: [248, 250, 252], border: [37, 99, 235]},
 };
 
 const ProClipOverlay = GObject.registerClass(
@@ -399,6 +402,17 @@ class ProClipOverlay extends St.Widget {
             'changed::font-size',
             'changed::corner-style',
             'changed::backdrop-dim',
+            'changed::glass-opacity',
+            'changed::corner-radius',
+            'changed::popup-width',
+            'changed::popup-height',
+            'changed::list-width',
+            'changed::font-size-px',
+            'changed::border-width',
+            'changed::border-opacity',
+            'changed::show-line-numbers',
+            'changed::show-brand-title',
+            'changed::backdrop-dim-opacity',
         ].map(sig => this._settings.connect(sig, () => this._applyAppearance()));
 
         this.connect('captured-event', (_actor, event) => {
@@ -435,6 +449,16 @@ class ProClipOverlay extends St.Widget {
         const corners = this._settings.get_string('corner-style');
         const dim = this._settings.get_boolean('backdrop-dim');
 
+        const glassOpacity = Math.max(0.35, Math.min(1.0, this._settings.get_int('glass-opacity') / 100));
+        const cornerRadius = this._settings.get_int('corner-radius');
+        const listWidth = this._settings.get_int('list-width');
+        const fontPx = this._settings.get_int('font-size-px');
+        const borderWidth = this._settings.get_int('border-width');
+        const borderOpacity = Math.max(0.0, Math.min(1.0, this._settings.get_int('border-opacity') / 100));
+        const dimOpacity = dim ? Math.max(0.0, Math.min(0.8, this._settings.get_int('backdrop-dim-opacity') / 100)) : 0;
+        const showBrand = this._settings.get_boolean('show-brand-title');
+        const showLines = this._settings.get_boolean('show-line-numbers');
+
         for (const cls of THEME_CLASSES)
             setStyleClass(this._card, cls, cls === `theme-${theme}`);
         for (const cls of SIZE_CLASSES)
@@ -444,6 +468,40 @@ class ProClipOverlay extends St.Widget {
         for (const cls of CORNER_CLASSES)
             setStyleClass(this._card, cls, cls === `corners-${corners}`);
         setStyleClass(this, 'no-dim', !dim);
+
+        const rgbSpec = THEME_RGB[theme] || THEME_RGB['win-glass'];
+        const [br, bg, bb] = rgbSpec.bg;
+        const [rr, rg, rb] = rgbSpec.border;
+
+        this.style = dim
+            ? `background-color: rgba(0, 0, 0, ${dimOpacity.toFixed(2)});`
+            : 'background-color: transparent;';
+
+        this._card.style =
+            `border-radius: ${cornerRadius}px;` +
+            `background-color: rgba(${br}, ${bg}, ${bb}, ${glassOpacity.toFixed(2)});` +
+            `border: ${borderWidth}px solid rgba(${rr}, ${rg}, ${rb}, ${borderOpacity.toFixed(2)});` +
+            `font-size: ${fontPx}px;`;
+
+        const innerR = Math.max(2, cornerRadius - 4);
+        const pillR = Math.max(2, Math.round(cornerRadius * 0.58));
+
+        if (this._listScroll)
+            this._listScroll.style = `width: ${listWidth}px;`;
+        if (this._previewPane)
+            this._previewPane.style = `border-radius: ${innerR}px;`;
+        if (this._previewCodeBox)
+            this._previewCodeBox.style = `border-radius: ${Math.max(2, innerR - 2)}px;`;
+        if (this._previewLabel)
+            this._previewLabel.style = `font-size: ${fontPx}px;`;
+        if (this._previewLineNums) {
+            this._previewLineNums.style = `font-size: ${fontPx}px;`;
+            this._previewLineNums.visible = showLines && this._previewLabel.visible;
+        }
+        if (this._searchEntry)
+            this._searchEntry.style = `border-radius: ${pillR}px;`;
+        if (this._brandBox)
+            this._brandBox.visible = showBrand;
 
         if (this.visible)
             this._positionCentered();
@@ -458,12 +516,28 @@ class ProClipOverlay extends St.Widget {
         this.add_child(this._card);
         global.focus_manager.add_group(this._card);
 
-        // Header: Mode Tabs + Search + Settings
+        // Header: Brand + Mode Tabs + Search + Settings
         const header = new St.BoxLayout({
             style_class: 'proclip-tabs-row',
             x_expand: true,
         });
         this._card.add_child(header);
+
+        this._brandBox = new St.BoxLayout({
+            style_class: 'proclip-brand-box',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._brandBox.add_child(new St.Icon({
+            icon_name: 'edit-copy-symbolic',
+            icon_size: 16,
+            style_class: 'proclip-brand-icon',
+        }));
+        this._brandBox.add_child(new St.Label({
+            text: 'ProClip',
+            style_class: 'proclip-brand-title',
+            y_align: Clutter.ActorAlign.CENTER,
+        }));
+        header.add_child(this._brandBox);
 
         this._btnHistory = new St.Button({
             label: '📋 History',
@@ -565,19 +639,19 @@ class ProClipOverlay extends St.Widget {
         this._listScroll.set_child(this._listBox);
 
         // Right Preview Pane
-        const previewPane = new St.BoxLayout({
+        this._previewPane = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
             style_class: 'proclip-preview-pane',
             x_expand: true,
             y_expand: true,
         });
-        this._mainBody.add_child(previewPane);
+        this._mainBody.add_child(this._previewPane);
 
         const previewHeader = new St.BoxLayout({
             style_class: 'proclip-preview-header',
             x_expand: true,
         });
-        previewPane.add_child(previewHeader);
+        this._previewPane.add_child(previewHeader);
 
         this._previewMeta = new St.Label({
             text: 'No entry selected',
@@ -618,20 +692,36 @@ class ProClipOverlay extends St.Widget {
         this._delBtn.connect('clicked', () => this._deleteSelected());
         previewHeader.add_child(this._delBtn);
 
+        this._previewCodeBox = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            style_class: 'proclip-preview-code-box',
+            x_expand: true,
+            y_expand: true,
+        });
+        this._previewPane.add_child(this._previewCodeBox);
+
         this._previewScroll = new St.ScrollView({
             hscrollbar_policy: St.PolicyType.NEVER,
             vscrollbar_policy: St.PolicyType.AUTOMATIC,
             x_expand: true,
             y_expand: true,
         });
-        previewPane.add_child(this._previewScroll);
+        this._previewCodeBox.add_child(this._previewScroll);
 
         this._previewContent = new St.BoxLayout({
-            orientation: Clutter.Orientation.VERTICAL,
+            orientation: Clutter.Orientation.HORIZONTAL,
+            style: 'spacing: 12px;',
             x_expand: true,
             y_expand: true,
         });
         this._previewScroll.set_child(this._previewContent);
+
+        this._previewLineNums = new St.Label({
+            text: '1',
+            style_class: 'proclip-preview-linenums',
+            y_align: Clutter.ActorAlign.START,
+        });
+        this._previewContent.add_child(this._previewLineNums);
 
         this._previewLabel = new St.Label({
             text: '',
@@ -725,8 +815,8 @@ class ProClipOverlay extends St.Widget {
         const monitor = Main.layoutManager.currentMonitor || Main.layoutManager.primaryMonitor;
         if (!monitor)
             return;
-        const sizeKey = this._settings.get_string('popup-size');
-        const [targetW, targetH] = SIZE_DIMENSIONS[sizeKey] || SIZE_DIMENSIONS.default;
+        const targetW = this._settings.get_int('popup-width');
+        const targetH = this._settings.get_int('popup-height');
         const cardW = Math.min(targetW, Math.max(360, monitor.width - 32));
         const cardH = Math.min(targetH, Math.max(280, monitor.height - 32));
         this._card.set_size(cardW, cardH);
@@ -1063,10 +1153,26 @@ class ProClipOverlay extends St.Widget {
             ? `⚡ Auto-Paste · ${item.trigger}`
             : `${mime}  •  ${size} B  •  ${rel}`;
 
+        const setPreviewText = text => {
+            const safe = text || '';
+            this._previewLabel.text = safe;
+            const lines = safe.split('\n');
+            const lineCount = lines.length;
+            this._previewLineNums.text = lines
+                .slice(0, 200)
+                .map((_, idx) => String(idx + 1))
+                .join('\n');
+            this._previewLineNums.visible = this._settings.get_boolean('show-line-numbers');
+            if (!isExp) {
+                const suffix = lineCount === 1 ? '1 line' : `${lineCount} lines`;
+                this._previewMeta.text = `${mime}  •  ${size} B  •  ${suffix}  •  ${rel}`;
+            }
+        };
+
         // Show immediate preview text while fetching full entry from IPC
         this._previewImage.visible = false;
         this._previewLabel.visible = true;
-        this._previewLabel.text = item.text_content || item.preview || '';
+        setPreviewText(item.text_content || item.preview || '');
 
         let resolved = item;
         if (item.id > 0 && item.text_content === undefined && !item.blob_path) {
@@ -1095,10 +1201,11 @@ class ProClipOverlay extends St.Widget {
             });
             this._previewImage.visible = true;
             this._previewLabel.visible = false;
+            this._previewLineNums.visible = false;
         } else {
             this._previewImage.visible = false;
             this._previewLabel.visible = true;
-            this._previewLabel.text = resolved.text_content || item.preview || '';
+            setPreviewText(resolved.text_content || item.preview || '');
         }
     }
 
