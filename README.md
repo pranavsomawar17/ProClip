@@ -43,7 +43,7 @@ On Linux, **`proclipd`** runs quietly as a user background service (`systemd`). 
 
 ### 🫧 GNOME Shell Extension (GNOME 45–51)
 A native desktop extension for GNOME Wayland & X11 featuring:
-- **Top-bar indicator** and customizable global hotkeys (`Super + V` for History, `Super + Shift + V` for Pinned).
+- **Top-bar indicator** and user-configurable global hotkeys (unbound by default per GNOME Extensions review policy; assign `Super + V` / `Super + Shift + V` in **Settings → Shortcuts**).
 - Centered popup with **`History`**, **`Pinned`**, and **`Expand`** views, instant search, aspect-fit image previews with pixel resolution, code line numbers, and right-click deletion.
 - Organized **4-tab Settings** (**General**, **Shortcuts**, **Appearance** with interactive live preview, and **Layout & Style**).
 
@@ -98,13 +98,13 @@ This builds release binaries (`proclip` and `proclipd`), installs them to `~/.lo
 
 2. **Log out and log back in** once on GNOME Wayland so GNOME Shell discovers the extension, then turn **ProClip Clipboard Manager** **ON** in **Extension Manager** (or run `gnome-extensions enable proclip@pranavsomawar17.github.io`).
 
-3. **Free up `Super + V` (optional):**
+3. **Assign your shortcuts (required for `Super + V`):**
    > [!IMPORTANT]
-   > GNOME binds `Super + V` to **Show the notification list** by default. Disable it in **Settings → Keyboard → View and Customize Shortcuts → System → Show the notification list** (press `Backspace`), or via:
+   > Per GNOME Extensions review guidelines, ProClip ships with shortcuts unbound by default. Open **Extension Manager → ProClip → Settings → Shortcuts** to assign **Open History** (e.g. `Super + V`) and **Open Pinned** (e.g. `Super + Shift + V`).
+   > If you pick `Super + V`, unbind GNOME's built-in **Show the notification list** in **Settings → Keyboard → View and Customize Shortcuts → System → Show the notification list** (press `Backspace`), or via:
    > ```bash
    > gsettings set org.gnome.shell.keybindings toggle-message-tray "[]"
    > ```
-   > Or open **Extension Manager → ProClip → Settings → Shortcuts** to assign any shortcut you prefer.
 
 #### Option 3: Hyprland / wlroots Manual Dependencies & Setup
 
@@ -164,7 +164,7 @@ Binary is output to `target/release/proclip`. *(macOS currently supports the CLI
 
 | Platform | History Shortcut | Pinned Shortcut | In-Popup Controls |
 | :--- | :--- | :--- | :--- |
-| **GNOME Extension** | `Super + V` *(customizable)* | `Super + Shift + V` *(customizable)* | `Enter` Copy · **Right-click / `Del`** Delete · `Ctrl + P` Pin · `Ctrl + E` Expand · `Esc` Close |
+| **GNOME Extension** | *(Assign in Settings → Shortcuts)* | *(Assign in Settings → Shortcuts)* | `Enter` Copy · **Right-click / `Del`** Delete · `Ctrl + P` Pin · `Ctrl + E` Expand · `Esc` Close |
 | **Hyprland (`proclip-ui`)** | `Super + V` | `Super + Shift + V` | `Enter` Copy · **Right-click / `Del`** Delete · `Ctrl + P` Pin · `Ctrl + E` Expand · `Esc` Close |
 | **Windows (`proclip-win.exe`)** | `Win + J` | `Win + Alt + J` | `Enter` / DblClick Copy · **Right-click / `Del`** Delete · `Ctrl + P` Pin · `Ctrl + E` Expand · `Esc` Close |
 

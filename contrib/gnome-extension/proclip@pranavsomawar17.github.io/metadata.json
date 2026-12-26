@@ -1,8 +1,7 @@
 {
   "uuid": "proclip@pranavsomawar17.github.io",
   "name": "ProClip Clipboard Manager",
-  "description": "Fast, privacy-first clipboard history, pinned snippets, and ;trigger text expansion powered by proclipd.",
-  "version": 2,
+  "description": "Clipboard history manager, pinned snippets, and ;trigger text expansion UI (integrates with the optional proclipd background service or standalone local storage).\n\nClipboard access declaration: This extension reads clipboard contents locally when enabled, and writes user-selected history items, images, or ;trigger snippets back to the clipboard upon explicit user action (clicking an item or pressing a user-configured shortcut). Clipboard data stays local on your machine and is never shared with third parties.",
   "version-name": "0.2.0",
   "shell-version": [
     "45",
@@ -14,6 +13,5 @@
     "51"
   ],
   "url": "https://github.com/pranavsomawar17/ProClip",
-  "settings-schema": "org.gnome.shell.extensions.proclip",
-  "gettext-domain": "proclip-gnome"
+  "settings-schema": "org.gnome.shell.extensions.proclip"
 }

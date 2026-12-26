@@ -154,7 +154,8 @@ function formatRelativeTime(ms) {
 }
 
 class LocalStore {
-    constructor() {
+    constructor(cancellable = null) {
+        this._cancellable = cancellable;
         const dir = GLib.build_filenamev([GLib.get_user_data_dir(), 'proclip']);
         GLib.mkdir_with_parents(dir, 0o700);
         this._file = Gio.File.new_for_path(GLib.build_filenamev([dir, 'gnome-store.json']));
@@ -163,7 +164,7 @@ class LocalStore {
     }
 
     _load() {
-        this._file.load_contents_async(null, (file, res) => {
+        this._file.load_contents_async(this._cancellable, (file, res) => {
             try {
                 const [ok, bytes] = file.load_contents_finish(res);
                 if (ok) {
@@ -297,7 +298,7 @@ class LocalStore {
     }
 }
 
-async function ipcRequest(payload, localStore = null) {
+async function ipcRequest(payload, localStore = null, cancellable = null) {
     const sockPath = getSocketPath();
     if (!GLib.file_test(sockPath, GLib.FileTest.EXISTS))
         return localStore ? localStore.handle(payload) : {type: 'error', message: 'proclipd unavailable'};
@@ -305,7 +306,7 @@ async function ipcRequest(payload, localStore = null) {
     const resp = await new Promise(resolve => {
         const client = new Gio.SocketClient();
         const addr = new Gio.UnixSocketAddress({path: sockPath});
-        client.connect_async(addr, null, async (_client, res) => {
+        client.connect_async(addr, cancellable, async (_client, res) => {
             let conn;
             try {
                 conn = client.connect_finish(res);
@@ -322,7 +323,7 @@ async function ipcRequest(payload, localStore = null) {
                 const dataIn = new Gio.DataInputStream({
                     base_stream: conn.get_input_stream(),
                 });
-                dataIn.read_line_async(GLib.PRIORITY_DEFAULT, null, (_stream, readRes) => {
+                dataIn.read_line_async(GLib.PRIORITY_DEFAULT, cancellable, (_stream, readRes) => {
                     try {
                         const [bytes] = dataIn.read_line_finish_utf8(readRes);
                         conn.close(null);
@@ -369,7 +370,7 @@ const THEME_RGB = {
 
 const ProClipOverlay = GObject.registerClass(
 class ProClipOverlay extends St.Widget {
-    _init(extension, localStore, onCopyEntry, onTriggerExpansion, onSyncClipboard) {
+    _init(extension, localStore, cancellable, onCopyEntry, onTriggerExpansion, onSyncClipboard) {
         super._init({
             style_class: 'proclip-backdrop',
             reactive: true,
@@ -380,6 +381,8 @@ class ProClipOverlay extends St.Widget {
 
         this._extension = extension;
         this._localStore = localStore;
+        this._cancellable = cancellable;
+        this._destroyed = false;
         this._settings = extension.getSettings();
         this._onCopyEntry = onCopyEntry;
         this._onTriggerExpansion = onTriggerExpansion;
@@ -451,7 +454,7 @@ class ProClipOverlay extends St.Widget {
     }
 
     _ipc(payload) {
-        return ipcRequest(payload, this._localStore);
+        return ipcRequest(payload, this._localStore, this._cancellable);
     }
 
     _applyAppearance() {
@@ -1220,18 +1223,59 @@ class ProClipOverlay extends St.Widget {
             }
         };
 
-        const setPreviewImage = imgPath => {
+        const setPreviewImage = async imgPath => {
             this._previewScroll.visible = false;
             this._previewLabel.visible = false;
             this._previewLineNums.visible = false;
             this._previewImageWrap.visible = true;
-            let metaText = `${mime}  •  ${sizeStr}  •  ${rel}`;
+            this._previewMeta.text = `${mime}  •  ${sizeStr}  •  ${rel}`;
             try {
-                const [, rawW, rawH] = GdkPixbuf.Pixbuf.get_file_info(imgPath);
-                if (rawW > 0 && rawH > 0)
-                    metaText = `${mime}  •  ${rawW}×${rawH}  •  ${sizeStr}  •  ${rel}`;
+                const file = Gio.File.new_for_path(imgPath);
+                const [, rawW, rawH] = await new Promise((resolve, reject) => {
+                    GdkPixbuf.Pixbuf.get_file_info_async(file, this._cancellable, (_src, res) => {
+                        try {
+                            resolve(GdkPixbuf.Pixbuf.get_file_info_finish(res));
+                        } catch (err) {
+                            reject(err);
+                        }
+                    });
+                });
+                if (this._destroyed || this._selectedEntry?.id !== item.id)
+                    return;
+
+                const stream = await new Promise((resolve, reject) => {
+                    file.read_async(GLib.PRIORITY_DEFAULT, this._cancellable, (f, res) => {
+                        try {
+                            resolve(f.read_finish(res));
+                        } catch (err) {
+                            reject(err);
+                        }
+                    });
+                });
                 const targetMax = Math.min(Math.max(rawW || 1200, rawH || 1200, 120), 1400);
-                const pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(imgPath, targetMax, targetMax, true);
+                const pixbuf = await new Promise((resolve, reject) => {
+                    GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(
+                        stream,
+                        targetMax,
+                        targetMax,
+                        true,
+                        this._cancellable,
+                        (_src, res) => {
+                            try {
+                                resolve(GdkPixbuf.Pixbuf.new_from_stream_finish(res));
+                            } catch (err) {
+                                reject(err);
+                            }
+                        }
+                    );
+                });
+                try {
+                    stream.close(null);
+                } catch (_e) {
+                }
+                if (this._destroyed || this._selectedEntry?.id !== item.id)
+                    return;
+
                 const coglContext = global.stage.context.get_backend().get_cogl_context();
                 const content = St.ImageContent.new_with_preferred_size(pixbuf.width, pixbuf.height);
                 content.set_bytes(
@@ -1245,7 +1289,11 @@ class ProClipOverlay extends St.Widget {
                 this._previewImageActor.content = content;
                 if (this._previewImageWrap.get_child() !== this._previewImageActor)
                     this._previewImageWrap.set_child(this._previewImageActor);
+                if (rawW > 0 && rawH > 0)
+                    this._previewMeta.text = `${mime}  •  ${rawW}×${rawH}  •  ${sizeStr}  •  ${rel}`;
             } catch (_e) {
+                if (this._destroyed || this._cancellable?.is_cancelled() || this._selectedEntry?.id !== item.id)
+                    return;
                 const cache = St.TextureCache.get_default();
                 const scaleFactor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
                 const resourceScale = this._previewImageWrap.get_resource_scale();
@@ -1258,7 +1306,6 @@ class ProClipOverlay extends St.Widget {
                 );
                 this._previewImageWrap.set_child(tex);
             }
-            this._previewMeta.text = metaText;
         };
 
         this._previewMeta.text = isExp
@@ -1428,12 +1475,15 @@ class ProClipOverlay extends St.Widget {
     }
 
     destroy() {
+        this._destroyed = true;
         this.close();
         if (this._appearanceSignalIds && this._settings) {
             for (const id of this._appearanceSignalIds)
                 this._settings.disconnect(id);
             this._appearanceSignalIds = [];
         }
+        if (this._previewImageActor)
+            this._previewImageActor.content = null;
         try {
             global.focus_manager.remove_group?.(this._card);
         } catch (_e) {
@@ -1446,10 +1496,11 @@ class ProClipOverlay extends St.Widget {
 
 const ProClipIndicator = GObject.registerClass(
 class ProClipIndicator extends PanelMenu.Button {
-    _init(extension, localStore) {
+    _init(extension, localStore, cancellable) {
         super._init(0.0, 'ProClip', true);
         this._extension = extension;
         this._localStore = localStore;
+        this._cancellable = cancellable;
         this._settings = extension.getSettings();
         this._pasteTimeoutId = 0;
         this._restoredText = null;
@@ -1466,6 +1517,7 @@ class ProClipIndicator extends PanelMenu.Button {
         this._overlay = new ProClipOverlay(
             extension,
             localStore,
+            cancellable,
             entry => this._copyEntryToClipboard(entry),
             exp => this._triggerExpansion(exp),
             () => this._syncClipboardOnOpen()
@@ -1518,7 +1570,7 @@ class ProClipIndicator extends PanelMenu.Button {
             clipboard.set_text(St.ClipboardType.CLIPBOARD, entry.text_content);
         } else if (entry.blob_path) {
             const file = Gio.File.new_for_path(entry.blob_path);
-            file.load_contents_async(null, (f, res) => {
+            file.load_contents_async(this._cancellable, (f, res) => {
                 try {
                     const [ok, contents] = f.load_contents_finish(res);
                     if (ok && contents && contents.length > 0) {
@@ -1578,7 +1630,7 @@ class ProClipIndicator extends PanelMenu.Button {
                 mime,
                 -1,
                 out,
-                null,
+                this._cancellable,
                 (_s, res) => {
                     try {
                         selection.transfer_finish(res);
@@ -1605,7 +1657,10 @@ class ProClipIndicator extends PanelMenu.Button {
         });
     }
 
+    // Clipboard writes during _captureClipboard only ingest locally or to the user's proclipd socket.
     async _captureClipboard({fromOpen = false} = {}) {
+        if (this._cancellable?.is_cancelled())
+            return false;
         const selection = global.display.get_selection();
         const mimes = selection.get_mimetypes(Meta.SelectionType.SELECTION_CLIPBOARD) || [];
         const textMime = findTextMime(mimes);
@@ -1613,7 +1668,7 @@ class ProClipIndicator extends PanelMenu.Button {
 
         if (imgMime && !textMime) {
             const bytes = await this._transferSelectionBytes(selection, imgMime);
-            if (!bytes || bytes.length === 0)
+            if (!bytes || bytes.length === 0 || this._cancellable?.is_cancelled())
                 return false;
             if (this._isRestoredEcho(null, bytes.length))
                 return false;
@@ -1621,8 +1676,8 @@ class ProClipIndicator extends PanelMenu.Button {
                 cmd: 'ingest',
                 mime_type: imgMime,
                 payload: Array.from(bytes),
-            }, this._localStore);
-            if (!fromOpen)
+            }, this._localStore, this._cancellable);
+            if (!fromOpen && !this._cancellable?.is_cancelled())
                 this._overlay?.refreshIfOpen();
             return true;
         }
@@ -1633,10 +1688,10 @@ class ProClipIndicator extends PanelMenu.Button {
             if (bytes && bytes.length > 0)
                 text = new TextDecoder('utf-8', {fatal: false}).decode(bytes);
         }
-        if (!text)
+        if (!text && !this._cancellable?.is_cancelled())
             text = await this._getClipboardTextFallback();
 
-        if (!text || !text.trim())
+        if (!text || !text.trim() || this._cancellable?.is_cancelled())
             return false;
         if (this._isRestoredEcho(text, -1))
             return false;
@@ -1654,8 +1709,8 @@ class ProClipIndicator extends PanelMenu.Button {
             cmd: 'ingest',
             mime_type: 'text/plain;charset=utf-8',
             payload,
-        }, this._localStore);
-        if (!fromOpen)
+        }, this._localStore, this._cancellable);
+        if (!fromOpen && !this._cancellable?.is_cancelled())
             this._overlay?.refreshIfOpen();
         return true;
     }
@@ -1713,65 +1768,12 @@ class ProClipIndicator extends PanelMenu.Button {
 });
 
 export default class ProClipExtension extends Extension {
-    _usesSuperV() {
-        if (!this._settings)
-            return false;
-        const keys = [
-            ...this._settings.get_strv('toggle-history-shortcut'),
-            ...this._settings.get_strv('toggle-pinned-shortcut'),
-            ...this._settings.get_strv('toggle-expand-shortcut'),
-        ];
-        return keys.some(k => k.toLowerCase() === '<super>v');
-    }
-
-    _syncConflictingKeybinding() {
-        try {
-            if (!this._usesSuperV()) {
-                this._restoreConflictingKeybinding();
-                return;
-            }
-            const shellSettings = new Gio.Settings({
-                schema_id: 'org.gnome.shell.keybindings',
-            });
-            const current = shellSettings.get_strv('toggle-message-tray');
-            if (current.some(k => k.toLowerCase() === '<super>v')) {
-                if (!this._savedTrayShortcuts)
-                    this._savedTrayShortcuts = current;
-                shellSettings.set_strv(
-                    'toggle-message-tray',
-                    current.filter(k => k.toLowerCase() !== '<super>v')
-                );
-            }
-        } catch (e) {
-            console.error(`ProClip shortcut conflict check failed: ${e.message}`);
-        }
-    }
-
-    _restoreConflictingKeybinding() {
-        if (!this._savedTrayShortcuts)
-            return;
-        try {
-            const shellSettings = new Gio.Settings({
-                schema_id: 'org.gnome.shell.keybindings',
-            });
-            shellSettings.set_strv('toggle-message-tray', this._savedTrayShortcuts);
-        } catch (_e) {
-        }
-        this._savedTrayShortcuts = null;
-    }
-
     enable() {
+        this._cancellable = new Gio.Cancellable();
         this._settings = this.getSettings();
-        this._localStore = new LocalStore();
-        this._savedTrayShortcuts = null;
-        this._syncConflictingKeybinding();
-        this._shortcutChangedIds = [
-            'changed::toggle-history-shortcut',
-            'changed::toggle-pinned-shortcut',
-            'changed::toggle-expand-shortcut',
-        ].map(sig => this._settings.connect(sig, () => this._syncConflictingKeybinding()));
+        this._localStore = new LocalStore(this._cancellable);
 
-        this._indicator = new ProClipIndicator(this, this._localStore);
+        this._indicator = new ProClipIndicator(this, this._localStore, this._cancellable);
         Main.panel.addToStatusArea(this.uuid, this._indicator);
 
         const actionModes =
@@ -1806,15 +1808,11 @@ export default class ProClipExtension extends Extension {
     }
 
     disable() {
-        if (this._shortcutChangedIds && this._settings) {
-            for (const id of this._shortcutChangedIds)
-                this._settings.disconnect(id);
-            this._shortcutChangedIds = [];
-        }
+        this._cancellable?.cancel();
+        this._cancellable = null;
         Main.wm.removeKeybinding('toggle-history-shortcut');
         Main.wm.removeKeybinding('toggle-pinned-shortcut');
         Main.wm.removeKeybinding('toggle-expand-shortcut');
-        this._restoreConflictingKeybinding();
         if (this._indicator) {
             this._indicator.destroy();
             this._indicator = null;

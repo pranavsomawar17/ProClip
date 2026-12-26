@@ -68,8 +68,8 @@ install_gnome_extension() {
 
     if command -v glib-compile-schemas >/dev/null 2>&1; then
         glib-compile-schemas "$GNOME_EXT_DEST/schemas"
-    elif command -v gnome-extensions >/dev/null 2>&1 && [ -f "$GNOME_EXT_SRC/${GNOME_EXT_UUID}.shell-extension.zip" ]; then
-        gnome-extensions install --force "$GNOME_EXT_SRC/${GNOME_EXT_UUID}.shell-extension.zip" >/dev/null 2>&1 || true
+    elif command -v gnome-extensions >/dev/null 2>&1 && [ -f "$REPO_DIR/contrib/gnome-extension/${GNOME_EXT_UUID}.shell-extension.zip" ]; then
+        gnome-extensions install --force "$REPO_DIR/contrib/gnome-extension/${GNOME_EXT_UUID}.shell-extension.zip" >/dev/null 2>&1 || true
     else
         warn "glib-compile-schemas not found; install glib2 development tools so GNOME extension settings work."
     fi
@@ -79,7 +79,8 @@ install_gnome_extension() {
     fi
 
     info "GNOME extension installed to $GNOME_EXT_DEST (ready for Extension Manager)."
-    warn "GNOME tip: Disable GNOME's built-in Super+V shortcut ('Show the notification list') in Settings -> Keyboard (or run: gsettings set org.gnome.shell.keybindings toggle-message-tray '[]'), or customize ProClip's shortcut in Extension Manager -> ProClip -> Settings."
+    warn "GNOME shortcuts start unbound (per GNOME Extensions guidelines). Set Super+V / Super+Shift+V in Extension Manager -> ProClip -> Settings -> Shortcuts."
+    warn "If assigning Super+V, disable GNOME's built-in 'Show the notification list' shortcut in Settings -> Keyboard (or run: gsettings set org.gnome.shell.keybindings toggle-message-tray '[]')."
     warn "If this is a first-time install on GNOME Wayland, log out and log back in for Extension Manager / GNOME Shell to load it."
 }
 

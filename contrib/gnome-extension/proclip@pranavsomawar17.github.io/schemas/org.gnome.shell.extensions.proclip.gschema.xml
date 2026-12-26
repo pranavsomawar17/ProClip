@@ -29,23 +29,23 @@
       </description>
     </key>
 
-    <!-- ── Keybindings ───────────────────────────────────────────────── -->
+    <!-- ── Keybindings (unbound by default per extensions.gnome.org policy) -->
     <key name="toggle-history-shortcut" type="as">
-      <default><![CDATA[ ['<Super>v'] ]]></default>
+      <default><![CDATA[ [] ]]></default>
       <summary>Open ProClip History</summary>
-      <description>Global shortcut to toggle the centered ProClip clipboard history.</description>
+      <description>Global shortcut to toggle the centered ProClip clipboard history (assign in Extension Settings).</description>
     </key>
 
     <key name="toggle-pinned-shortcut" type="as">
-      <default><![CDATA[ ['<Super><Shift>v'] ]]></default>
+      <default><![CDATA[ [] ]]></default>
       <summary>Open ProClip Pinned</summary>
-      <description>Global shortcut to toggle ProClip pinned snippets.</description>
+      <description>Global shortcut to toggle ProClip pinned snippets (assign in Extension Settings).</description>
     </key>
 
     <key name="toggle-expand-shortcut" type="as">
       <default><![CDATA[ [] ]]></default>
       <summary>Open ProClip Expand</summary>
-      <description>Global shortcut to toggle ProClip text expansion editor and snippets.</description>
+      <description>Global shortcut to toggle ProClip text expansion editor and snippets (assign in Extension Settings).</description>
     </key>
 
     <!-- ── Appearance ────────────────────────────────────────────────── -->

@@ -96,7 +96,7 @@ export default class ProClipPreferences extends ExtensionPreferences {
 
         const shortcutsGroup = new Adw.PreferencesGroup({
             title: 'Global Keybindings',
-            description: 'Click a row to press a new shortcut. If using Super+V, disable GNOME\'s built-in "Show the notification list" shortcut in Settings → Keyboard.',
+            description: 'Shortcuts start disabled by default per GNOME Extensions guidelines. Click a row below and press your desired combo (e.g. Super+V). If choosing Super+V, unbind GNOME\'s built-in "Show the notification list" in Settings → Keyboard.',
         });
         shortcutsPage.add(shortcutsGroup);
 
@@ -106,7 +106,7 @@ export default class ProClipPreferences extends ExtensionPreferences {
             signalIds,
             'toggle-history-shortcut',
             'Open History',
-            'Toggle the ProClip clipboard history popup'
+            'Click to assign a shortcut for opening clipboard history (e.g. Super+V)'
         ));
         shortcutsGroup.add(this._makeShortcutRow(
             window,
@@ -114,7 +114,7 @@ export default class ProClipPreferences extends ExtensionPreferences {
             signalIds,
             'toggle-pinned-shortcut',
             'Open Pinned',
-            'Toggle ProClip pinned snippets'
+            'Click to assign a shortcut for opening pinned snippets (e.g. Super+Shift+V)'
         ));
         shortcutsGroup.add(this._makeShortcutRow(
             window,
