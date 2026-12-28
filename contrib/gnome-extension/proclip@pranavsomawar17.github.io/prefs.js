@@ -1165,7 +1165,10 @@ export default class ProClipPreferences extends ExtensionPreferences {
                     color: ${p.fg};
                 }
             `;
-            cssProvider.load_from_string(css, -1);
+            if (typeof cssProvider.load_from_string === 'function')
+                cssProvider.load_from_string(css);
+            else
+                cssProvider.load_from_data(css, -1);
         };
 
         for (const k of [

@@ -94,7 +94,7 @@ function findTextMime(offered) {
         null;
 }
 
-function writeAllAsync(outStream, bytes) {
+function writeAllAsync(outStream, bytes, cancellable = null) {
     return new Promise((resolve, reject) => {
         let offset = 0;
         const writeNext = () => {
@@ -106,7 +106,7 @@ function writeAllAsync(outStream, bytes) {
             outStream.write_bytes_async(
                 new GLib.Bytes(slice),
                 GLib.PRIORITY_DEFAULT,
-                null,
+                cancellable,
                 (_s, res) => {
                     try {
                         const written = outStream.write_bytes_finish(res);
@@ -164,22 +164,29 @@ class LocalStore {
     }
 
     _load() {
-        this._file.load_contents_async(this._cancellable, (file, res) => {
-            try {
-                const [ok, bytes] = file.load_contents_finish(res);
-                if (ok) {
-                    const parsed = JSON.parse(new TextDecoder().decode(bytes));
-                    if (parsed && Array.isArray(parsed.entries)) {
-                        this._data = {
-                            nextId: parsed.nextId || 1,
-                            entries: parsed.entries,
-                            expansions: Array.isArray(parsed.expansions) ? parsed.expansions : [],
-                        };
+        this._loadedPromise = new Promise(resolve => {
+            this._file.load_contents_async(this._cancellable, (file, res) => {
+                try {
+                    const [ok, bytes] = file.load_contents_finish(res);
+                    if (ok) {
+                        const parsed = JSON.parse(new TextDecoder().decode(bytes));
+                        if (parsed && Array.isArray(parsed.entries)) {
+                            this._data = {
+                                nextId: parsed.nextId || 1,
+                                entries: parsed.entries,
+                                expansions: Array.isArray(parsed.expansions) ? parsed.expansions : [],
+                            };
+                        }
                     }
+                } catch (_e) {
                 }
-            } catch (_e) {
-            }
+                resolve();
+            });
         });
+    }
+
+    ready() {
+        return this._loadedPromise;
     }
 
     _save() {
@@ -202,6 +209,14 @@ class LocalStore {
         }
     }
 
+    _nextTimestamp(now) {
+        const maxTs = this._data.entries.reduce(
+            (m, e) => Math.max(m, e.last_used_at || 0),
+            0
+        );
+        return Math.max(now, maxTs + 1);
+    }
+
     handle(req) {
         const now = Date.now();
         switch (req.cmd) {
@@ -213,9 +228,10 @@ class LocalStore {
                 : '';
             if (!text || !text.trim())
                 return {type: 'ok'};
+            const ts = this._nextTimestamp(now);
             const existing = this._data.entries.find(e => e.text_content === text);
             if (existing) {
-                existing.last_used_at = now;
+                existing.last_used_at = ts;
             } else {
                 this._data.entries.unshift({
                     id: this._data.nextId++,
@@ -225,7 +241,7 @@ class LocalStore {
                     text_content: text,
                     byte_size: text.length,
                     is_pinned: false,
-                    last_used_at: now,
+                    last_used_at: ts,
                 });
                 if (this._data.entries.length > 200) {
                     const pinned = this._data.entries.filter(e => e.is_pinned);
@@ -236,6 +252,15 @@ class LocalStore {
             this._data.entries.sort((a, b) => b.last_used_at - a.last_used_at);
             this._save();
             return {type: 'ok'};
+        }
+        case 'touch': {
+            const entry = this._data.entries.find(e => e.id === req.id);
+            if (entry) {
+                entry.last_used_at = this._nextTimestamp(now);
+                this._data.entries.sort((a, b) => b.last_used_at - a.last_used_at);
+                this._save();
+            }
+            return {type: 'action', action: 'touched', id: req.id};
         }
         case 'list': {
             let list = this._data.entries;
@@ -270,8 +295,12 @@ class LocalStore {
             this._save();
             return {type: 'action', action: 'deleted', id: req.id};
         }
-        case 'expand_list':
-            return {type: 'expansions', expansions: this._data.expansions};
+        case 'expand_list': {
+            const list = [...this._data.expansions].sort((a, b) =>
+                (a.trigger || '').localeCompare(b.trigger || '')
+            );
+            return {type: 'expansions', expansions: list};
+        }
         case 'expand_add': {
             const idx = this._data.expansions.findIndex(e => e.trigger === req.trigger);
             const item = {
@@ -300,8 +329,12 @@ class LocalStore {
 
 async function ipcRequest(payload, localStore = null, cancellable = null) {
     const sockPath = getSocketPath();
-    if (!GLib.file_test(sockPath, GLib.FileTest.EXISTS))
-        return localStore ? localStore.handle(payload) : {type: 'error', message: 'proclipd unavailable'};
+    if (!GLib.file_test(sockPath, GLib.FileTest.EXISTS)) {
+        if (!localStore)
+            return {type: 'error', message: 'proclipd unavailable'};
+        await localStore.ready();
+        return localStore.handle(payload);
+    }
 
     const resp = await new Promise(resolve => {
         const client = new Gio.SocketClient();
@@ -318,7 +351,7 @@ async function ipcRequest(payload, localStore = null, cancellable = null) {
             try {
                 const line = `${JSON.stringify(payload)}\n`;
                 const encoded = new TextEncoder().encode(line);
-                await writeAllAsync(conn.get_output_stream(), encoded);
+                await writeAllAsync(conn.get_output_stream(), encoded, cancellable);
 
                 const dataIn = new Gio.DataInputStream({
                     base_stream: conn.get_input_stream(),
@@ -350,8 +383,12 @@ async function ipcRequest(payload, localStore = null, cancellable = null) {
         });
     });
 
-    if (resp._offline)
-        return localStore ? localStore.handle(payload) : {type: 'error', message: resp.message};
+    if (resp._offline) {
+        if (!localStore)
+            return {type: 'error', message: resp.message};
+        await localStore.ready();
+        return localStore.handle(payload);
+    }
     return resp;
 }
 
@@ -370,7 +407,7 @@ const THEME_RGB = {
 
 const ProClipOverlay = GObject.registerClass(
 class ProClipOverlay extends St.Widget {
-    _init(extension, localStore, cancellable, onCopyEntry, onTriggerExpansion, onSyncClipboard) {
+    _init(extension, localStore, cancellable, onCopyEntry, onTriggerExpansion, onSyncClipboard, onPreparePaste = null) {
         super._init({
             style_class: 'proclip-backdrop',
             reactive: true,
@@ -387,6 +424,7 @@ class ProClipOverlay extends St.Widget {
         this._onCopyEntry = onCopyEntry;
         this._onTriggerExpansion = onTriggerExpansion;
         this._onSyncClipboard = onSyncClipboard;
+        this._onPreparePaste = onPreparePaste;
 
         this._grab = null;
         this._viewMode = 'history';
@@ -397,10 +435,13 @@ class ProClipOverlay extends St.Widget {
         this._entryCache = new Map();
         this._searchTimeoutId = 0;
         this._focusIdleId = 0;
+        this._scrollIdleId = 0;
         this._suppressSearchChange = false;
         this._refreshSeq = 0;
-        this._lastPointerX = -1;
-        this._lastPointerY = -1;
+        this._refreshPromise = null;
+        this._lastPointerX = null;
+        this._lastPointerY = null;
+        this._suppressHoverUntil = 0;
 
         this.add_constraint(new Clutter.BindConstraint({
             source: global.stage,
@@ -871,6 +912,14 @@ class ProClipOverlay extends St.Widget {
         });
     }
 
+    _resetListScroll() {
+        try {
+            const adjustment = this._listScroll?.vadjustment || this._listScroll?.get_vadjustment?.();
+            adjustment?.set_value(0);
+        } catch (_e) {
+        }
+    }
+
     open(mode = 'history') {
         this._applyAppearance();
         this._positionCentered();
@@ -884,8 +933,17 @@ class ProClipOverlay extends St.Widget {
             this._suppressSearchChange = false;
         }
         this._entryCache.clear();
-        this._lastPointerX = -1;
-        this._lastPointerY = -1;
+        try {
+            const [px, py] = global.get_pointer();
+            this._lastPointerX = px;
+            this._lastPointerY = py;
+        } catch (_e) {
+            this._lastPointerX = null;
+            this._lastPointerY = null;
+        }
+        this._suppressHoverUntil = GLib.get_monotonic_time() + 150000;
+        this._resetListScroll();
+        this._onPreparePaste?.();
 
         this.visible = true;
         if (!this._grab)
@@ -895,8 +953,10 @@ class ProClipOverlay extends St.Widget {
 
         if (this._onSyncClipboard) {
             this._onSyncClipboard().then(changed => {
-                if (changed && this.visible && this._viewMode !== 'expand')
-                    this._refreshEntries(this._selectedIndex);
+                if (changed && this.visible && this._viewMode !== 'expand') {
+                    const keepIdx = this._searchEntry.get_text().trim() ? 0 : this._selectedIndex;
+                    this._refreshEntries(keepIdx);
+                }
             }).catch(() => {});
         }
     }
@@ -916,6 +976,10 @@ class ProClipOverlay extends St.Widget {
         if (this._focusIdleId) {
             GLib.source_remove(this._focusIdleId);
             this._focusIdleId = 0;
+        }
+        if (this._scrollIdleId) {
+            GLib.source_remove(this._scrollIdleId);
+            this._scrollIdleId = 0;
         }
         if (this._grab) {
             Main.popModal(this._grab);
@@ -955,8 +1019,19 @@ class ProClipOverlay extends St.Widget {
             this._refreshExpansions();
             this._focusTarget(this._expKeyEntry);
         } else {
-            this._refreshEntries();
+            this._resetListScroll();
+            this._refreshEntries(0);
             this._focusTarget(this._searchEntry);
+        }
+    }
+
+    async _flushPendingSearch() {
+        if (this._searchTimeoutId) {
+            GLib.source_remove(this._searchTimeoutId);
+            this._searchTimeoutId = 0;
+            await this._refreshEntries(0);
+        } else if (this._refreshPromise) {
+            await this._refreshPromise;
         }
     }
 
@@ -976,11 +1051,17 @@ class ProClipOverlay extends St.Widget {
             return Clutter.EVENT_PROPAGATE;
 
         if (sym === Clutter.KEY_Down || sym === Clutter.KEY_KP_Down) {
-            this._moveSelection(1);
+            this._flushPendingSearch().then(() => {
+                if (this.visible && this._viewMode !== 'expand')
+                    this._moveSelection(1);
+            }).catch(() => {});
             return Clutter.EVENT_STOP;
         }
         if (sym === Clutter.KEY_Up || sym === Clutter.KEY_KP_Up) {
-            this._moveSelection(-1);
+            this._flushPendingSearch().then(() => {
+                if (this.visible && this._viewMode !== 'expand')
+                    this._moveSelection(-1);
+            }).catch(() => {});
             return Clutter.EVENT_STOP;
         }
         if (sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter || sym === Clutter.KEY_ISO_Enter) {
@@ -988,7 +1069,10 @@ class ProClipOverlay extends St.Widget {
             return Clutter.EVENT_STOP;
         }
         if (ctrl && (sym === Clutter.KEY_p || sym === Clutter.KEY_P)) {
-            this._togglePinSelected();
+            this._flushPendingSearch().then(() => {
+                if (this.visible && this._viewMode !== 'expand')
+                    this._togglePinSelected();
+            }).catch(() => {});
             return Clutter.EVENT_STOP;
         }
         if (sym === Clutter.KEY_Delete && this._searchEntry.get_text() === '') {
@@ -998,60 +1082,68 @@ class ProClipOverlay extends St.Widget {
         return Clutter.EVENT_PROPAGATE;
     }
 
-    async _refreshEntries(preserveIndex = 0) {
+    _refreshEntries(preserveIndex = 0) {
         const seq = ++this._refreshSeq;
-        const query = this._searchEntry.get_text().trim();
-        const pinnedFilter = this._viewMode === 'pinned' ? true : null;
-        const maxItems = this._settings.get_int('max-items');
+        const runner = (async () => {
+            const query = this._searchEntry.get_text().trim();
+            const pinnedFilter = this._viewMode === 'pinned' ? true : null;
+            const maxItems = this._settings.get_int('max-items');
 
-        const combined = [];
-        if (query.startsWith(';')) {
-            const expResp = await this._ipc({cmd: 'expand_list', only_enabled: true});
-            if (seq !== this._refreshSeq)
-                return;
-            if (expResp.type === 'expansions') {
-                const qLower = query.toLowerCase();
-                for (const exp of expResp.expansions || []) {
-                    if (exp.trigger.toLowerCase().startsWith(qLower)) {
-                        combined.push({
-                            id: -1,
-                            is_expansion: true,
-                            trigger: exp.trigger,
-                            replacement: exp.replacement,
-                            preview: `${exp.trigger}  →  ${exp.replacement}`,
-                            text_content: exp.replacement,
-                            mime_type: 'text/plain;charset=utf-8',
-                            byte_size: exp.replacement.length,
-                            last_used_at: exp.updated_at || 0,
-                            is_pinned: true,
-                        });
+            const combined = [];
+            if (query.startsWith(';')) {
+                const expResp = await this._ipc({cmd: 'expand_list', only_enabled: true});
+                if (seq !== this._refreshSeq || this._destroyed)
+                    return;
+                if (expResp.type === 'expansions') {
+                    const qLower = query.toLowerCase();
+                    for (const exp of expResp.expansions || []) {
+                        if (exp.trigger.toLowerCase().startsWith(qLower)) {
+                            combined.push({
+                                id: -1,
+                                is_expansion: true,
+                                trigger: exp.trigger,
+                                replacement: exp.replacement,
+                                preview: `${exp.trigger}  →  ${exp.replacement}`,
+                                text_content: exp.replacement,
+                                mime_type: 'text/plain;charset=utf-8',
+                                byte_size: exp.replacement.length,
+                                last_used_at: exp.updated_at || 0,
+                                is_pinned: true,
+                            });
+                        }
                     }
                 }
             }
-        }
 
-        const req = query
-            ? {cmd: 'search', query, pinned: pinnedFilter, kind: null, limit: maxItems, full: false}
-            : {cmd: 'list', pinned: pinnedFilter, kind: null, limit: maxItems, offset: 0, full: false};
+            const req = query
+                ? {cmd: 'search', query, pinned: pinnedFilter, kind: null, limit: maxItems, full: false}
+                : {cmd: 'list', pinned: pinnedFilter, kind: null, limit: maxItems, offset: 0, full: false};
 
-        const resp = await this._ipc(req);
-        if (seq !== this._refreshSeq)
-            return;
-        if (resp.type === 'error') {
-            this._entries = [];
-            this._renderListMessage(
-                this._listBox,
-                'proclipd is not running.\nStart it with: systemctl --user start proclipd'
-            );
-            this._updatePreview(null);
-            return;
-        }
+            const resp = await this._ipc(req);
+            if (seq !== this._refreshSeq || this._destroyed)
+                return;
+            if (resp.type === 'error') {
+                this._entries = [];
+                this._renderListMessage(
+                    this._listBox,
+                    'proclipd is not running.\nStart it with: systemctl --user start proclipd'
+                );
+                this._updatePreview(null);
+                return;
+            }
 
-        this._entries = combined.concat(resp.entries || []);
-        this._selectedIndex = this._entries.length > 0
-            ? Math.min(Math.max(0, preserveIndex), this._entries.length - 1)
-            : 0;
-        this._renderEntries();
+            this._entries = combined.concat(resp.entries || []);
+            this._selectedIndex = this._entries.length > 0
+                ? Math.min(Math.max(0, preserveIndex), this._entries.length - 1)
+                : 0;
+            this._renderEntries();
+        })();
+
+        this._refreshPromise = runner.finally(() => {
+            if (this._refreshPromise === runner)
+                this._refreshPromise = null;
+        });
+        return this._refreshPromise;
     }
 
     _renderListMessage(box, msg) {
@@ -1063,7 +1155,10 @@ class ProClipOverlay extends St.Widget {
     }
 
     _renderEntries() {
+        this._suppressHoverUntil = GLib.get_monotonic_time() + 80000;
         this._listBox.destroy_all_children();
+        if (this._selectedIndex === 0)
+            this._resetListScroll();
         if (this._entries.length === 0) {
             this._renderListMessage(this._listBox, 'No clipboard entries');
             this._updatePreview(null);
@@ -1131,11 +1226,20 @@ class ProClipOverlay extends St.Widget {
 
             row.connect('motion-event', (_actor, event) => {
                 const [px, py] = event.get_coords();
-                const moved = Math.abs(px - this._lastPointerX) > 2 ||
-                    Math.abs(py - this._lastPointerY) > 2;
+                if (this._lastPointerX === null || this._lastPointerY === null) {
+                    this._lastPointerX = px;
+                    this._lastPointerY = py;
+                    return Clutter.EVENT_PROPAGATE;
+                }
+                const moved = Math.abs(px - this._lastPointerX) > 4 ||
+                    Math.abs(py - this._lastPointerY) > 4;
+                if (!moved)
+                    return Clutter.EVENT_PROPAGATE;
                 this._lastPointerX = px;
                 this._lastPointerY = py;
-                if (moved && this._selectedIndex !== idx)
+                if (GLib.get_monotonic_time() < this._suppressHoverUntil)
+                    return Clutter.EVENT_PROPAGATE;
+                if (this._selectedIndex !== idx)
                     this._selectIndex(idx);
                 return Clutter.EVENT_PROPAGATE;
             });
@@ -1149,9 +1253,27 @@ class ProClipOverlay extends St.Widget {
             });
             row.connect('clicked', () => {
                 this._selectedIndex = idx;
-                this._activateSelected();
+                this._activateItem(item);
             });
             this._listBox.add_child(row);
+        });
+
+        if (this._scrollIdleId) {
+            GLib.source_remove(this._scrollIdleId);
+            this._scrollIdleId = 0;
+        }
+        this._scrollIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._scrollIdleId = 0;
+            if (!this.visible)
+                return GLib.SOURCE_REMOVE;
+            if (this._selectedIndex === 0) {
+                this._resetListScroll();
+            } else {
+                const targetChild = this._listBox.get_children()[this._selectedIndex];
+                if (targetChild)
+                    scrollActorIntoView(this._listScroll, targetChild);
+            }
+            return GLib.SOURCE_REMOVE;
         });
 
         this._updatePreview(this._entries[this._selectedIndex]);
@@ -1240,7 +1362,7 @@ class ProClipOverlay extends St.Widget {
                         }
                     });
                 });
-                if (this._destroyed || this._selectedEntry?.id !== item.id)
+                if (this._destroyed || this._selectedEntry !== item)
                     return;
 
                 const stream = await new Promise((resolve, reject) => {
@@ -1273,7 +1395,7 @@ class ProClipOverlay extends St.Widget {
                     stream.close(null);
                 } catch (_e) {
                 }
-                if (this._destroyed || this._selectedEntry?.id !== item.id)
+                if (this._destroyed || this._selectedEntry !== item)
                     return;
 
                 const coglContext = global.stage.context.get_backend().get_cogl_context();
@@ -1292,7 +1414,7 @@ class ProClipOverlay extends St.Widget {
                 if (rawW > 0 && rawH > 0)
                     this._previewMeta.text = `${mime}  •  ${rawW}×${rawH}  •  ${sizeStr}  •  ${rel}`;
             } catch (_e) {
-                if (this._destroyed || this._cancellable?.is_cancelled() || this._selectedEntry?.id !== item.id)
+                if (this._destroyed || this._cancellable?.is_cancelled() || this._selectedEntry !== item)
                     return;
                 const cache = St.TextureCache.get_default();
                 const scaleFactor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -1342,7 +1464,7 @@ class ProClipOverlay extends St.Widget {
                 } catch (_e) {
                 }
             }
-            if (this._selectedEntry?.id !== item.id)
+            if (this._selectedEntry !== item)
                 return;
         }
 
@@ -1359,8 +1481,24 @@ class ProClipOverlay extends St.Widget {
         }
     }
 
-    async _activateSelected() {
-        const item = this._entries[this._selectedIndex];
+    async _bumpEntryToTop(entry) {
+        if (!entry || entry.id <= 0)
+            return;
+        const resp = await this._ipc({cmd: 'touch', id: entry.id});
+        if (resp?.type === 'error' &&
+            String(resp.message || '').includes('unknown variant') &&
+            entry.text_content !== null &&
+            entry.text_content !== undefined) {
+            const payload = Array.from(new TextEncoder().encode(entry.text_content));
+            await this._ipc({
+                cmd: 'ingest',
+                mime_type: entry.mime_type || 'text/plain;charset=utf-8',
+                payload,
+            });
+        }
+    }
+
+    async _activateItem(item) {
         if (!item)
             return;
         if (item.is_expansion) {
@@ -1371,8 +1509,18 @@ class ProClipOverlay extends St.Widget {
         const entry = this._entryCache.get(item.id) ||
             (await this._ipc({cmd: 'get', id: item.id})).entry;
         this.close();
-        if (entry)
+        if (entry) {
             this._onCopyEntry(entry);
+            this._bumpEntryToTop(entry).catch(() => {});
+        }
+    }
+
+    async _activateSelected() {
+        await this._flushPendingSearch();
+        if (!this.visible || this._viewMode === 'expand')
+            return;
+        const item = this._entries[this._selectedIndex];
+        await this._activateItem(item);
     }
 
     async _togglePinSelected() {
@@ -1502,7 +1650,7 @@ class ProClipIndicator extends PanelMenu.Button {
         this._localStore = localStore;
         this._cancellable = cancellable;
         this._settings = extension.getSettings();
-        this._pasteTimeoutId = 0;
+        this._pasteTimeoutIds = new Set();
         this._restoredText = null;
         this._restoredBlobLen = -1;
         this._restoredUntil = 0;
@@ -1520,7 +1668,8 @@ class ProClipIndicator extends PanelMenu.Button {
             cancellable,
             entry => this._copyEntryToClipboard(entry),
             exp => this._triggerExpansion(exp),
-            () => this._syncClipboardOnOpen()
+            () => this._syncClipboardOnOpen(),
+            () => this._ensureVirtualKeyboard()
         );
 
         this.visible = this._settings.get_boolean('show-indicator');
@@ -1587,36 +1736,86 @@ class ProClipIndicator extends PanelMenu.Button {
         }
     }
 
+    _clearPasteTimers() {
+        for (const id of this._pasteTimeoutIds)
+            GLib.source_remove(id);
+        this._pasteTimeoutIds.clear();
+    }
+
+    _schedulePasteStep(delayMs, fn) {
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+            this._pasteTimeoutIds.delete(id);
+            if (!this._cancellable?.is_cancelled())
+                fn();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._pasteTimeoutIds.add(id);
+    }
+
+    _ensureVirtualKeyboard() {
+        if (this._virtualKeyboard)
+            return this._virtualKeyboard;
+        try {
+            const seat = Clutter.get_default_backend().get_default_seat();
+            this._virtualKeyboard = seat.create_virtual_device(
+                Clutter.InputDeviceType.KEYBOARD_DEVICE
+            );
+        } catch (e) {
+            console.error(`ProClip virtual keyboard init failed: ${e.message}`);
+        }
+        return this._virtualKeyboard;
+    }
+
     _triggerExpansion(exp) {
         this._markRestored(exp.replacement, -1);
         St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, exp.replacement);
 
         if (this._settings.get_boolean('auto-paste-expand')) {
-            if (this._pasteTimeoutId) {
-                GLib.source_remove(this._pasteTimeoutId);
-                this._pasteTimeoutId = 0;
-            }
-            this._pasteTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => {
-                this._pasteTimeoutId = 0;
-                this._sendCtrlV();
-                return GLib.SOURCE_REMOVE;
-            });
+            this._clearPasteTimers();
+            const needWarmup = !this._virtualKeyboard;
+            this._ensureVirtualKeyboard();
+            const initialDelay = needWarmup ? 170 : 140;
+            this._schedulePasteStep(initialDelay, () => this._waitModifiersAndSendCtrlV(0));
         }
+    }
+
+    _waitModifiersAndSendCtrlV(attempt) {
+        try {
+            const [, , mods] = global.get_pointer();
+            const blockingMods =
+                Clutter.ModifierType.SHIFT_MASK |
+                Clutter.ModifierType.MOD1_MASK |
+                Clutter.ModifierType.MOD4_MASK |
+                Clutter.ModifierType.SUPER_MASK |
+                Clutter.ModifierType.META_MASK;
+            if ((mods & blockingMods) && attempt < 4) {
+                this._schedulePasteStep(40, () => this._waitModifiersAndSendCtrlV(attempt + 1));
+                return;
+            }
+        } catch (_e) {
+        }
+        this._sendCtrlV();
     }
 
     _sendCtrlV() {
         try {
-            if (!this._virtualKeyboard) {
-                const seat = Clutter.get_default_backend().get_default_seat();
-                this._virtualKeyboard = seat.create_virtual_device(
-                    Clutter.InputDeviceType.KEYBOARD_DEVICE
-                );
-            }
-            const t = GLib.get_monotonic_time();
-            this._virtualKeyboard.notify_keyval(t, Clutter.KEY_Control_L, Clutter.KeyState.PRESSED);
-            this._virtualKeyboard.notify_keyval(t, Clutter.KEY_v, Clutter.KeyState.PRESSED);
-            this._virtualKeyboard.notify_keyval(t, Clutter.KEY_v, Clutter.KeyState.RELEASED);
-            this._virtualKeyboard.notify_keyval(t, Clutter.KEY_Control_L, Clutter.KeyState.RELEASED);
+            const vkbd = this._ensureVirtualKeyboard();
+            if (!vkbd)
+                return;
+            vkbd.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Control_L, Clutter.KeyState.PRESSED);
+            this._schedulePasteStep(15, () => {
+                if (!this._virtualKeyboard)
+                    return;
+                this._virtualKeyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_v, Clutter.KeyState.PRESSED);
+                this._schedulePasteStep(15, () => {
+                    if (!this._virtualKeyboard)
+                        return;
+                    this._virtualKeyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_v, Clutter.KeyState.RELEASED);
+                    this._schedulePasteStep(15, () => {
+                        this._virtualKeyboard?.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Control_L, Clutter.KeyState.RELEASED);
+                    });
+                });
+            });
         } catch (e) {
             console.error(`ProClip auto-paste failed: ${e.message}`);
         }
@@ -1754,10 +1953,7 @@ class ProClipIndicator extends PanelMenu.Button {
             global.display.get_selection().disconnect(this._selectionOwnerId);
             this._selectionOwnerId = 0;
         }
-        if (this._pasteTimeoutId) {
-            GLib.source_remove(this._pasteTimeoutId);
-            this._pasteTimeoutId = 0;
-        }
+        this._clearPasteTimers();
         if (this._overlay) {
             this._overlay.destroy();
             this._overlay = null;
