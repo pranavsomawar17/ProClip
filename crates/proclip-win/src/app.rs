@@ -779,6 +779,7 @@ thread_local! {
     static IN_MODAL: Cell<bool> = const { Cell::new(false) };
     static DROPDOWN_OPEN: Cell<bool> = const { Cell::new(false) };
     static IGNORE_SEARCH_CHANGE: Cell<bool> = const { Cell::new(false) };
+    static SEARCH_DEBOUNCE_PENDING: Cell<bool> = const { Cell::new(false) };
 
     static ORIG_SEARCH_PROC: Cell<Option<WNDPROC>> = const { Cell::new(None) };
     static ORIG_LIST_PROC: Cell<Option<WNDPROC>> = const { Cell::new(None) };
@@ -2061,6 +2062,7 @@ unsafe fn wnd_proc_inner(
             }
             if wparam == TIMER_SEARCH_DEBOUNCE {
                 KillTimer(hwnd, TIMER_SEARCH_DEBOUNCE);
+                SEARCH_DEBOUNCE_PENDING.set(false);
                 refresh_list(0);
                 return 0;
             }
@@ -2112,6 +2114,7 @@ unsafe fn wnd_proc_inner(
                 (ID_BTN_SETTINGS, BN_CLICKED) => open_view(ViewMode::Settings, false),
                 (ID_SEARCH, EN_CHANGE) => {
                     if !IGNORE_SEARCH_CHANGE.get() {
+                        SEARCH_DEBOUNCE_PENDING.set(true);
                         SetTimer(hwnd, TIMER_SEARCH_DEBOUNCE, 35, None);
                     }
                 }
@@ -3083,18 +3086,22 @@ unsafe fn handle_shared_key(vk: i32) -> bool {
         return true;
     }
     if vk == VK_RETURN {
+        flush_pending_search();
         copy_selected_and_hide();
         return true;
     }
     if vk == VK_DOWN {
+        flush_pending_search();
         move_selection(1);
         return true;
     }
     if vk == VK_UP {
+        flush_pending_search();
         move_selection(-1);
         return true;
     }
     if vk == VK_DELETE {
+        flush_pending_search();
         if let Some(ui) = UI.get() {
             let idx = SendMessageW(ui.hwnd_list, LB_GETCURSEL, 0, 0) as i32;
             if idx >= 0 {
@@ -3105,6 +3112,7 @@ unsafe fn handle_shared_key(vk: i32) -> bool {
     }
     let ctrl = (GetKeyState(VK_CONTROL) as u16 & 0x8000) != 0;
     if ctrl && vk == VK_P {
+        flush_pending_search();
         toggle_pin_selected();
         return true;
     }
@@ -3343,6 +3351,7 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
     KillTimer(ui.hwnd_main, TIMER_GIF_FRAME);
     KillTimer(ui.hwnd_main, TIMER_SEARCH_DEBOUNCE);
     KillTimer(ui.hwnd_main, TIMER_PREVIEW_FULL);
+    SEARCH_DEBOUNCE_PENDING.set(false);
 
     let show_hist = if matches!(mode, ViewMode::History | ViewMode::Pinned) { SW_SHOW } else { SW_HIDE };
     let show_exp = if mode == ViewMode::Expand { SW_SHOW } else { SW_HIDE };
@@ -3471,6 +3480,7 @@ unsafe fn open_view(mode: ViewMode, is_startup: bool) {
 
 unsafe fn hide_popup() {
     IS_ACTIVATED.set(false);
+    SEARCH_DEBOUNCE_PENDING.set(false);
     if let Some(ui) = UI.get() {
         KillTimer(ui.hwnd_main, TIMER_GIF_FRAME);
         KillTimer(ui.hwnd_main, TIMER_SEARCH_DEBOUNCE);
@@ -3478,6 +3488,17 @@ unsafe fn hide_popup() {
         sync_backdrop_window(ui.hwnd_glass, ui.hwnd_main, 0, 0, 0, 0, false);
         ShowWindow(ui.hwnd_main, SW_HIDE);
     }
+}
+
+unsafe fn flush_pending_search() {
+    if !SEARCH_DEBOUNCE_PENDING.get() {
+        return;
+    }
+    SEARCH_DEBOUNCE_PENDING.set(false);
+    if let Some(ui) = UI.get() {
+        KillTimer(ui.hwnd_main, TIMER_SEARCH_DEBOUNCE);
+    }
+    refresh_list(0);
 }
 
 unsafe fn get_window_text_string(hwnd: HWND) -> String {
@@ -3940,12 +3961,10 @@ unsafe fn trigger_selected_expansion_and_hide() {
     let allow_paste = PREFS.get().auto_paste_expand;
     if let Some((text, delay, prev)) = payload {
         hide_popup();
-        if allow_paste {
-            restore_foreground(prev);
-        }
         write_clipboard_text(ui.hwnd_main, &text);
         if allow_paste {
-            std::thread::sleep(Duration::from_millis(delay.max(60)));
+            restore_foreground(prev);
+            std::thread::sleep(Duration::from_millis(delay.max(90)));
             send_ctrl_v();
         }
     }
@@ -4007,7 +4026,11 @@ unsafe fn copy_selected_and_hide() {
                 })
             }
             ListRow::Entry(summary) => {
-                let entry = st.store.as_ref()?.get_entry(summary.id).ok()?;
+                let store = st.store.as_ref()?;
+                let entry = store.get_entry(summary.id).ok()?;
+                let _ = store.touch_entry(summary.id);
+                st.dirty_history = true;
+                st.dirty_pinned = true;
                 st.last_restored_hashes.push((entry.content_hash.clone(), now));
                 if matches!(entry.kind, EntryKind::Image | EntryKind::Gif) {
                     if let Some(ref bp) = entry.blob_path {
@@ -4039,10 +4062,10 @@ unsafe fn copy_selected_and_hide() {
     match payload {
         CopyPayload::Text { text, auto_paste, delay_ms, prev } => {
             hide_popup();
-            restore_foreground(prev);
             write_clipboard_text(ui.hwnd_main, &text);
+            restore_foreground(prev);
             if auto_paste {
-                std::thread::sleep(Duration::from_millis(delay_ms.max(60)));
+                std::thread::sleep(Duration::from_millis(delay_ms.max(90)));
                 send_ctrl_v();
             }
         }

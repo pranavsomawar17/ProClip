@@ -885,12 +885,12 @@ pub enum ClipboardContent {
 }
 
 unsafe fn open_clipboard_with_retry(owner: HWND) -> bool {
-    for i in 0..4 {
+    for i in 0..10 {
         if OpenClipboard(owner) != 0 {
             return true;
         }
-        if i < 3 {
-            std::thread::sleep(std::time::Duration::from_millis(8));
+        if i < 9 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
     false
