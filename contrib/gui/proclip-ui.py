@@ -155,23 +155,30 @@ def fetch_entries(query: str, permanent_only: bool) -> list[dict]:
     if query.strip().startswith(";"):
         exp_resp = ipc_call({"cmd": "expand_list", "only_enabled": True})
         if exp_resp.get("type") == "expansions":
-            q_lower = query.strip().lower()
-            for exp in exp_resp.get("expansions", []):
-                if exp["trigger"].lower().startswith(q_lower):
-                    results.append(
-                        {
-                            "id": -1,
-                            "is_expansion": True,
-                            "trigger": exp["trigger"],
-                            "preview": f"{exp['trigger']}  →  {exp['replacement']}",
-                            "text_content": exp["replacement"],
-                            "mime_type": "text/plain;charset=utf-8",
-                            "byte_size": len(exp["replacement"].encode("utf-8")),
-                            "last_used_at": exp.get("updated_at", 0),
-                            "is_pinned": True,
-                            "kind": "text",
-                        }
-                    )
+            exps = exp_resp.get("expansions", [])
+        else:
+            exp_out = cli_fallback(["--format", "json", "expand", "list"])
+            try:
+                exps = json.loads(exp_out) if exp_out.strip() else []
+            except json.JSONDecodeError:
+                exps = []
+        q_lower = query.strip().lower()
+        for exp in exps:
+            if exp["trigger"].lower().startswith(q_lower):
+                results.append(
+                    {
+                        "id": -1,
+                        "is_expansion": True,
+                        "trigger": exp["trigger"],
+                        "preview": f"{exp['trigger']}  →  {exp['replacement']}",
+                        "text_content": exp["replacement"],
+                        "mime_type": "text/plain;charset=utf-8",
+                        "byte_size": len(exp["replacement"].encode("utf-8")),
+                        "last_used_at": exp.get("updated_at", 0),
+                        "is_pinned": True,
+                        "kind": "text",
+                    }
+                )
 
     pinned_filter = True if permanent_only else None
     if query.strip():
@@ -278,6 +285,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.search_timeout_id: int | None = None
         self._handoff_timer_id: int | None = None
         self._arm_timer_id: int | None = None
+        self._paste_timer_id: int | None = None
 
         self.uses_layer_shell = bool(Gtk4LayerShell is not None and Gtk4LayerShell.is_supported())
         self._was_focused = False
@@ -348,12 +356,12 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.body_stack.add_named(paned, "main")
 
         # === List Pane Width (Gtk.ListView recycles row widgets) ===
-        list_scroll = Gtk.ScrolledWindow()
-        list_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        list_scroll.set_size_request(380, -1)
-        list_scroll.set_vexpand(True)
-        list_scroll.add_css_class("list-scroll")
-        paned.append(list_scroll)
+        self.list_scroll = Gtk.ScrolledWindow()
+        self.list_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.list_scroll.set_size_request(380, -1)
+        self.list_scroll.set_vexpand(True)
+        self.list_scroll.add_css_class("list-scroll")
+        paned.append(self.list_scroll)
 
         self.list_store = Gio.ListStore.new(ClipRowItem)
         self.selection_model = Gtk.SingleSelection.new(self.list_store)
@@ -368,7 +376,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.listview.set_single_click_activate(False)
         self.listview.add_css_class("entry-list")
         self.listview.connect("activate", self.on_listview_activate)
-        list_scroll.set_child(self.listview)
+        self.list_scroll.set_child(self.listview)
 
         # Right: preview card with pin icon button
         preview_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -733,8 +741,12 @@ class ProClipWindow(Gtk.ApplicationWindow):
         if self.entries:
             target = min(max(0, preserve_index), len(self.entries) - 1)
             self.selection_model.set_selected(target)
+            if target == 0:
+                self.list_scroll.get_vadjustment().set_value(0)
+            self.listview.scroll_to(target, Gtk.ListScrollFlags.NONE, None)
             self.update_preview(self.entries[target])
         else:
+            self.list_scroll.get_vadjustment().set_value(0)
             self.update_preview(None)
 
     def on_listview_selection_changed(
@@ -760,7 +772,12 @@ class ProClipWindow(Gtk.ApplicationWindow):
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         obj: ClipRowItem | None = list_item.get_item()
         if obj is not None:
-            self.delete_entry(obj.data["id"], obj.index)
+            if obj.data.get("is_expansion"):
+                self.delete_expansion(obj.data["trigger"], obj.index)
+                if self.view_mode != "expand":
+                    self.refresh_entries(self.search_entry.get_text(), preserve_index=obj.index)
+            else:
+                self.delete_entry(obj.data["id"], obj.index)
 
     def update_preview(self, item: dict | None) -> None:
         self.selected_entry = item
@@ -772,8 +789,9 @@ class ProClipWindow(Gtk.ApplicationWindow):
             self.preview_stack.set_visible_child_name("text")
             return
 
-        self.pin_button.set_sensitive(True)
-        if item.get("is_pinned"):
+        is_exp = bool(item.get("is_expansion"))
+        self.pin_button.set_sensitive(not is_exp)
+        if not is_exp and item.get("is_pinned"):
             self.pin_button.add_css_class("pinned")
             self.pin_label.set_text("Pinned")
         else:
@@ -822,7 +840,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.toggle_pin_selected()
 
     def toggle_pin_selected(self) -> None:
-        if not self.selected_entry:
+        if not self.selected_entry or self.selected_entry.get("is_expansion"):
             return
         entry_id = self.selected_entry["id"]
         is_pinned = self.selected_entry.get("is_pinned", False)
@@ -850,6 +868,17 @@ class ProClipWindow(Gtk.ApplicationWindow):
         if self._arm_timer_id is not None:
             GLib.source_remove(self._arm_timer_id)
             self._arm_timer_id = None
+
+    def _cancel_paste_timer(self) -> None:
+        if self._paste_timer_id is not None:
+            GLib.source_remove(self._paste_timer_id)
+            self._paste_timer_id = None
+
+    def _flush_pending_search(self) -> None:
+        if self.search_timeout_id is not None:
+            GLib.source_remove(self.search_timeout_id)
+            self.search_timeout_id = None
+            self.refresh_entries(self.search_entry.get_text())
 
     def on_window_focus_enter(self, _ctrl: Gtk.EventControllerFocus) -> None:
         self._mark_focused()
@@ -894,6 +923,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
 
     def handle_service_command(self, cmd: str) -> bool:
         if cmd == "quit":
+            self._cancel_paste_timer()
             cleanup_ui_socket()
             app = self.get_application()
             if app is not None:
@@ -905,6 +935,7 @@ class ProClipWindow(Gtk.ApplicationWindow):
             self.close_cleanly()
             return False
 
+        self._cancel_paste_timer()
         self._cancel_blur_timers()
         self._was_focused = False
         self._handoff_done = False
@@ -1031,10 +1062,32 @@ class ProClipWindow(Gtk.ApplicationWindow):
         self.refresh_expansions(preserve_index)
 
     def trigger_expansion_and_close(self, trigger: str) -> None:
-        resp = ipc_call({"cmd": "expand_trigger", "trigger": trigger, "paste": True})
-        if resp.get("type") == "error":
-            cli_fallback(["--direct", "expand", "trigger", trigger, "--paste"])
-        self.close_cleanly()
+        self._cancel_blur_timers()
+        self._cancel_paste_timer()
+        if self.search_timeout_id is not None:
+            GLib.source_remove(self.search_timeout_id)
+            self.search_timeout_id = None
+
+        self._was_focused = False
+        self._close_on_blur = False
+        self.set_visible(False)
+        ctx = GLib.MainContext.default()
+        while ctx.pending():
+            ctx.iteration(False)
+
+        def _fire_expand() -> bool:
+            self._paste_timer_id = None
+            resp = ipc_call({"cmd": "expand_trigger", "trigger": trigger, "paste": True})
+            if resp.get("type") == "error":
+                cli_fallback(["--direct", "expand", "trigger", trigger, "--paste"])
+            if not self.service_mode:
+                cleanup_pid_file()
+                app = self.get_application()
+                if app is not None:
+                    app.quit()
+            return False
+
+        self._paste_timer_id = GLib.timeout_add(60, _fire_expand)
 
     def on_exp_selection_changed(
         self, model: Gtk.SingleSelection, _pos: int, _n_items: int
@@ -1137,26 +1190,35 @@ class ProClipWindow(Gtk.ApplicationWindow):
             return False
 
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self._flush_pending_search()
             if self.selected_entry:
                 self.copy_and_close(self.selected_entry["id"])
             return True
 
         if keyval == Gdk.KEY_Down:
+            self._flush_pending_search()
             self.move_selection(1)
             return True
 
         if keyval == Gdk.KEY_Up:
+            self._flush_pending_search()
             self.move_selection(-1)
             return True
 
         if keyval == Gdk.KEY_Delete:
+            self._flush_pending_search()
             if self.selected_entry:
                 pos = self.selection_model.get_selected()
                 idx = 0 if pos == Gtk.INVALID_LIST_POSITION else pos
-                self.delete_entry(self.selected_entry["id"], idx)
+                if self.selected_entry.get("is_expansion"):
+                    self.delete_expansion(self.selected_entry["trigger"], idx)
+                    self.refresh_entries(self.search_entry.get_text(), preserve_index=idx)
+                else:
+                    self.delete_entry(self.selected_entry["id"], idx)
             return True
 
         if ctrl_held and keyval in (Gdk.KEY_p, Gdk.KEY_P):
+            self._flush_pending_search()
             self.toggle_pin_selected()
             return True
 
