@@ -95,6 +95,32 @@ impl Store {
         Ok(())
     }
 
+    fn next_timestamp_ms(&self) -> Result<i64> {
+        let max_ts: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(last_used_at), 0) FROM entries",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(Utc::now().timestamp_millis().max(max_ts.saturating_add(1)))
+    }
+
+    /// Update `last_used_at` and `use_count` when an existing entry is re-selected
+    /// so it moves immediately to the top of history (`ORDER BY last_used_at DESC, id DESC`).
+    pub fn touch_entry(&self, id: i64) -> Result<()> {
+        let now = self.next_timestamp_ms()?;
+        let changed = self.conn.execute(
+            "UPDATE entries
+             SET last_used_at = ?1,
+                 use_count = use_count + 1
+             WHERE id = ?2",
+            params![now, id],
+        )?;
+        if changed == 0 {
+            return Err(ProClipError::NotFound(id));
+        }
+        Ok(())
+    }
+
     /// Insert or deduplicate a text/HTML clipboard entry.
     /// If an entry with the same (mime_type, content) hash already exists,
     /// its `last_used_at` and `use_count` are updated without creating a duplicate
@@ -111,7 +137,7 @@ impl Store {
             ));
         }
 
-        let now = Utc::now().timestamp_millis();
+        let now = self.next_timestamp_ms()?;
         let content_hash = compute_hash(mime_type, text.as_bytes());
         let kind = EntryKind::from_mime(mime_type);
         let preview = make_preview(text, self.config.preview_chars);
@@ -181,7 +207,7 @@ impl Store {
             ));
         }
 
-        let now = Utc::now().timestamp_millis();
+        let now = self.next_timestamp_ms()?;
         let content_hash = compute_hash(mime_type, bytes);
         let kind = EntryKind::from_mime(mime_type);
         let byte_size = bytes.len() as i64;
@@ -1045,5 +1071,28 @@ mod tests {
         let _ = fs::remove_file(&db_path);
         let _ = fs::remove_file(db_path.with_extension("db-wal"));
         let _ = fs::remove_file(db_path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn touch_entry_moves_older_entry_to_top() {
+        let store = test_store(100);
+        let first = store
+            .insert_text("first copied", "text/plain;charset=utf-8", None)
+            .unwrap();
+        let second = store
+            .insert_text("second copied", "text/plain;charset=utf-8", None)
+            .unwrap();
+        let third = store
+            .insert_text("third copied", "text/plain;charset=utf-8", None)
+            .unwrap();
+
+        let before = store.list(&ListFilter::default()).unwrap();
+        assert_eq!(before.iter().map(|e| e.id).collect::<Vec<_>>(), vec![third.id, second.id, first.id]);
+
+        store.touch_entry(first.id).unwrap();
+
+        let after = store.list(&ListFilter::default()).unwrap();
+        assert_eq!(after.iter().map(|e| e.id).collect::<Vec<_>>(), vec![first.id, third.id, second.id]);
+        assert_eq!(store.get_entry(first.id).unwrap().use_count, 2);
     }
 }

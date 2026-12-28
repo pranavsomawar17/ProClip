@@ -391,6 +391,7 @@ fn run_direct(store: &Store, command: Commands, format: OutputFormat) -> Result<
                 bail!("entry {id} has neither text_content nor blob_path");
             };
             wl_env::restore_to_wayland(&entry.mime_type, &bytes)?;
+            store.touch_entry(id)?;
             if want_paste {
                 paste::trigger_auto_paste(store.config())?;
             }

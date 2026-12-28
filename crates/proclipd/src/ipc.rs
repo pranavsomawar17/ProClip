@@ -192,6 +192,10 @@ fn dispatch_inner(req: IpcRequest, state: &DaemonState) -> Result<IpcResponse> {
             let restore_hash = compute_hash(effective_mime, &bytes);
             state.mark_restored(restore_hash);
             wl_env::restore_to_wayland(effective_mime, &bytes)?;
+            {
+                let store = state.store.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+                store.touch_entry(id)?;
+            }
             // Normal history & pinned entries only copy; auto-paste is reserved for explicit --paste or Expand.
             if want_paste {
                 thread::spawn(move || {
@@ -202,6 +206,14 @@ fn dispatch_inner(req: IpcRequest, state: &DaemonState) -> Result<IpcResponse> {
             }
             Ok(IpcResponse::Action {
                 action: "copied".to_string(),
+                id,
+            })
+        }
+        IpcRequest::Touch { id } => {
+            let store = state.store.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            store.touch_entry(id)?;
+            Ok(IpcResponse::Action {
+                action: "touched".to_string(),
                 id,
             })
         }

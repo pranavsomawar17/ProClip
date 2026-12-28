@@ -34,6 +34,9 @@ pub enum IpcRequest {
         #[serde(default)]
         paste: bool,
     },
+    Touch {
+        id: i64,
+    },
     Pin {
         id: i64,
     },
